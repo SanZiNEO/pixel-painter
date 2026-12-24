@@ -1,0 +1,4 @@
+interface:
+  display_name: "像素画工坊"
+  short_description: "对照参考图分阶段手绘像素画，保留可编辑节点稿，按格号精修"
+  default_prompt: "用 $pixel-painter 观察参考图，手绘 16×16 像素物品，保留基础与光影两稿，附编号图方便我逐格修改。"
