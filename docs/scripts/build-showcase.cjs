@@ -7,6 +7,9 @@ const path = require('node:path');
 
 const root = path.resolve(__dirname, '../..');
 const assets = path.join(root, 'docs/assets');
+const model = { id: 'deepseek-v4.1-flash-1214', label: 'DeepSeek V4.1 Flash 1214' };
+const canvases = path.join(root, 'examples', model.id);
+const showcase = path.join(assets, model.id);
 const pixelpad = path.join(root, 'skills/pixel-painter/scripts/pixelpad.py');
 const python = process.env.PIXELPAD_PYTHON || 'python';
 const stages = ['01-base', '02-color', '03-refine'];
@@ -23,7 +26,7 @@ function image(filename) {
 }
 
 function column([fruit, label, steps, paper, ink], scratch) {
-  const directory = path.join(root, 'examples', fruit);
+  const directory = path.join(canvases, fruit);
   const board = JSON.parse(readFileSync(path.join(directory, `${steps.at(-1)}.json`)));
   const cells = board.grid.flat().filter(Boolean);
   const used = new Set(cells);
@@ -52,8 +55,9 @@ function column([fruit, label, steps, paper, ink], scratch) {
 const style = `
   * { box-sizing:border-box }
   body { margin:0; font:16px 'Microsoft YaHei',sans-serif; color:#25332e }
-  section { display:grid; grid-auto-flow:column; grid-auto-columns:1fr; width:960px; background:white; outline:1px solid #d9dedb; outline-offset:-1px }
+  section { display:grid; grid-auto-columns:1fr; width:960px; background:white; outline:1px solid #d9dedb; outline-offset:-1px }
   section.process { width:720px }
+  .model { grid-column:1/-1; padding:12px 22px; color:#25332e; background:#f3f5f3; font-size:18px; font-weight:700; border-bottom:1px solid #d9dedb }
   article { min-width:0; position:relative }
   article+article:before { content:''; position:absolute; height:100%; width:1px; background:#d9dedb; z-index:2 }
   header,footer { display:flex; align-items:center; padding:0 22px; gap:12px }
@@ -85,9 +89,10 @@ async function build() {
     browser = await chromium.launch();
     const page = await browser.newPage({ viewport: { width: 960, height: 640 }, deviceScaleFactor: 2 });
     for (const name of ['comparison', 'process']) {
-      await page.setContent(`<style>${style}</style><section class="${name}">${columns.map(item => item[name]).join('')}</section>`);
+      const panels = columns.map(item => item[name]).filter(Boolean);
+      await page.setContent(`<style>${style}</style><section class="${name}" style="grid-template-columns:repeat(${panels.length},1fr)"><div class="model">${model.label}</div>${panels.join('')}</section>`);
       await page.evaluate(() => Promise.all([...document.images].map(item => item.decode())));
-      await page.locator('section').screenshot({ path: path.join(assets, `${name}.png`) });
+      await page.locator('section').screenshot({ path: path.join(showcase, `${name}.png`) });
     }
   } finally {
     try {
