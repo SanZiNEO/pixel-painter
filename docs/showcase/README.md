@@ -21,6 +21,12 @@ DeepSeek 猫咪的三次自由创作共用同一张参考图和前两份对照�
 
 这组三张作品没有同模型的另外两种画法。[查看原尺寸透明 PNG 和十张阶段图](gpt-6.3-astra/README.md#fruits-16)。
 
+### 精灵弓箭手 · 48×48
+
+![同一张 AI 三视图下的三版精灵弓箭手：仅填色工具、加载 Skill 自由取景、加载 Skill 明确取景](gpt-6.3-astra/archer-48/compare-cab.png)
+
+[查看三条提示词、透明原图和绘制过程](gpt-6.3-astra/README.md#archer-48)
+
 ## 更多作品
 
 - [DeepSeek V4.1 Flash 1214](deepseek-v4.1-flash-1214/README.md#supplement)：16×16 的首轮猫咪与葡萄，以及 32×32 的猫咪、菠萝、香蕉和葡萄。

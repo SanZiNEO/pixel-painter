@@ -24,6 +24,8 @@ Pixel Painter 让能看图、能运行本地命令的 AI 代理逐格画像素�
 
 [全部作品与原尺寸 PNG](docs/showcase/README.md) · [DeepSeek V4.1 Flash 1214](docs/showcase/deepseek-v4.1-flash-1214/README.md) · [GPT-6.3 Astra](docs/showcase/gpt-6.3-astra/README.md) · [GPT-6.2 Sol](docs/showcase/gpt-6.2-sol/README.md)
 
+[精灵弓箭手 · 48×48](docs/showcase/gpt-6.3-astra/README.md#archer-48)：同一张三视图，比较只用填色工具、加载 Skill 自由取景和明确要求胸像裁切的三种画法。
+
 ## 快速开始
 
 你需要一个能读取本地文件、运行命令并把图片交给模型查看的代理。PixelPad 使用 Python 3.10 或更高版本；看预览和导出 PNG 还需要 Pillow 10.1 或更高版本。无需配置 MCP。
