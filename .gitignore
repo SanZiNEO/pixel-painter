@@ -1,24 +1,15 @@
+# Local working directories and outputs
 /work/
-/workbuddy/
-/tools/export_workbuddy.py
-/tests/banana3/
-/tests/banana3-bunch/
-/tests/fruits-v2/
-/tests/**/principles/
-/tests/**/reference.*
-/tests/**/banana.png
-/skills/pixel-painter/references/notes/
-/skills/draw-pixel-art/references/notes/
-
-/canvas/
 /outputs/
-*.zip
-*.jsonl
+_pixelpad/
 
+# Python / Node / OS artifacts
 .venv/
 node_modules/
 __pycache__/
 *.py[cod]
+*.zip
+*.jsonl
 .env
 .env.*
 !.env.example
