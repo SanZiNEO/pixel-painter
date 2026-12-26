@@ -1,95 +1,152 @@
 # Pixel Painter
 
-Pixel Painter 是一个面向不同大语言模型与 AI 代理的逐格像素画创作系统。项目提供符合开放 [Agent Skills 规范](https://agentskills.io/specification) 的独立技能包 **`draw-pixel-art`**（逐格绘制像素画），以及原生支持语义对象与视觉反馈的像素画板工具 **PixelPad**（统一画布格式 `pixelpad/2`）。
+Pixel Painter 让能看图、能运行本地命令的 AI 代理逐格画像素画。你可以给它一张参考图，让它重新设计轮廓、颜色和光影，再对着预览一起改。模型用 `draw-pixel-art` 学习画法，在 PixelPad 上落笔；画板不会自动缩小或量化参考图。
 
-**核心分工**：模型亲自观察参考图、规划构图摆盘、组织大/中/微三层结构与语义部件、决定颜色与明暗、审视预览并精准修正；PixelPad 只负责忠实执行逐格与语义选区操作、维护版本与撤销、并自动刷新最新视觉预览，**绝不自动采样、像素化或量化参考图**。
+**试画一张**：在仓库根目录打开代理，按[快速开始](#快速开始)准备好环境，然后发这句话：
 
-## 核心特性
+> 加载 `skills/draw-pixel-art/SKILL.md`，参考 `docs/assets/references/apple.jpg` 画一个 16×16 的苹果，自由发挥。
 
-- **开放且自包含的 Agent Skill（`skills/draw-pixel-art/`）**：完整复制单个目录到任意可读路径（支持空格与中文路径）即可独立使用，不依赖仓库其余文件、特定客户端、固定工作目录或 MCP。
-- **渐进式绘画知识体系**：入口轻量，按阶段加载构图准备与四轮方法，按症状加载四个深度专题（尺寸与大中小层次 / 形体概括与夸张 / 材质与重复纹理 / 审美诊断与修改）；每一轮共享完整的“绘制 → 观察 → 诊断 → 精准修改 → 对比 → 保留或撤销”闭环。
-- **原生语义画布（`pixelpad/2`）**：权威画布 JSON 统一维护基础像素、调色板、可选语义对象树与像素归属、以及精炼设计记忆（目标、阶段、必留项、结构关系与待办）。简单任务可零负担不使用语义标注；中大画布可直接在绘制时建立对象归属，支持按对象局部聚焦编号、原子平移、局部换色与跨会话/跨模型接续。
-- **实时可见反馈与清晰数据边界**：权威画布（`<名>.json`）、临时工作历史与自动预览（`_pixelpad/<画布名>/`）、冻结正式导出（`export`）三者分离；每次有效改动自动刷新 1× 原尺寸、干净放大图、纯透明灰白棋盘格（严格不污染不透明主体色）以及必要时的前后对比与局部聚焦编号图。
-- **独立 CLI + 可选零依赖本地 stdio MCP**：CLI 零额外依赖（Python 3.10+，出图需 Pillow 10.1+）；附带标准库实现的 `pixelpad_mcp.py`，支持兼容宿主直接接收 `ImageContent` PNG 图像反馈，不监听网络端口。
+[作品展示](#作品展示) · [快速开始](#快速开始) · [如何给模型反馈](#如何给模型反馈) · [继续编辑](#继续编辑) · [画板命令](#画板命令) · [绘画指南](#绘画指南) · [常见问题](#常见问题) · [参与项目](#参与项目) · [许可与图片来源](#许可与图片来源)
 
-## 快速开始（不安装即可使用）
+## 作品展示
 
-### 环境要求
+同一张照片放进 16×16 的格子里，哪些特征值得保留？看下面两排猫：有的画到了前爪，有的把位置留给了整张脸。
 
-- 具备**读取本地文件**和**运行本地命令**能力的代理（纯网页对话窗不等同于本地 CLI 代理）。
-- **Python 3.10+**；自动预览与导出 PNG 需为代理实际调用的 Python 安装 **Pillow 10.1+**（纯 JSON 工作流可用 `--no-preview` 或 `PIXELPAD_NO_PREVIEW=1`）：
+![五组 16×16 像素画横向对照，依次为参考原图、无 Skill、有 Skill 带约束和有 Skill 自由发挥](docs/showcase/overview-4col.png)
 
-```sh
-python -m pip install "Pillow>=10.1"
+后两列用的是同一套 `draw-pixel-art`。**带约束**的提示词还指定了工具、输出和检查方式；**自由发挥**只给出 Skill、参考图、题材和尺寸。每张图都是一次独立创作，适合比较画法，不代表模型的平均水平。
+
+### GPT-6.3 Astra 自由发挥
+
+![GPT-6.3 Astra 参考照片绘制的三张 16×16 像素画：苹果、菠萝和香蕉](docs/showcase/gpt-6.3-astra/fruits-16/free-fruits-strip.png)
+
+这三张只有自由发挥稿。你可以打开[水果绘制过程](docs/showcase/gpt-6.3-astra/README.md#fruits-16)，看苹果怎样从一块红色剪影变成有凹陷、亮面和厚度的果实。
+
+[全部作品与原尺寸 PNG](docs/showcase/README.md) · [DeepSeek V4.1 Flash 1214](docs/showcase/deepseek-v4.1-flash-1214/README.md) · [GPT-6.3 Astra](docs/showcase/gpt-6.3-astra/README.md) · [GPT-6.2 Sol](docs/showcase/gpt-6.2-sol/README.md)
+
+## 快速开始
+
+你需要一个能读取本地文件、运行命令并把图片交给模型查看的代理。PixelPad 使用 Python 3.10 或更高版本；看预览和导出 PNG 还需要 Pillow 10.1 或更高版本。无需配置 MCP。
+
+1. 下载或克隆本仓库，在仓库根目录打开代理。
+2. 在代理实际使用的 Python 环境中安装 Pillow：
+
+   ```text
+   python -m pip install "Pillow>=10.1"
+   ```
+
+3. 发送页面开头的苹果示例。换图时，把路径改为你的图片路径，再指定题材和尺寸。
+4. 打开代理返回的 PNG，先按实际尺寸看一遍。想继续改时，保留同名的 JSON 画布。
+
+要在其他项目使用，把整个 [`skills/draw-pixel-art/`](skills/draw-pixel-art/) 目录复制过去，保留 `SKILL.md`、`references/` 和 `scripts/` 的相对位置。它遵循 [Agent Skills 规范](https://agentskills.io/specification)。不支持自动发现 Skill 的客户端也可以直接读取 `SKILL.md`。
+
+Gemini CLI、Claude Code、Codex 和 VS Code 的安装位置，以及可选的本地 MCP 配置，见[客户端接入指南](docs/integrations.md)。
+
+## 如何给模型反馈
+
+**先让模型画一版，再决定要不要多说。** 在这批试画里，擅长观察和造型的模型，无论自由发挥还是按详细要求绘制，都能画出令人满意的作品。如果你有明确用途，就说清哪些条件不能变，比如“放在深色物品栏里，缩到 16×16 时也要看得出果柄”。
+
+如果模型容易被长指令分散注意力，先让它自由发挥。需要引导时，可以从下面两种做法里选一种。
+
+**开画前，告诉它哪里做减法。** 比起列出每一步操作，说明什么最重要、什么可以舍弃，往往更有用。
+
+> 画这只猫时，保留耳尖、眼距和圆脸的轮廓。位置不够就省掉细碎的毛纹，不用画出每根胡须。
+
+**每轮有了候选稿，指出一个具体问题。** 先看 1× 原尺寸能不能认出来，再放大检查边缘、明暗和零散像素。告诉模型哪里已经画对了，这一轮只改哪一处。
+
+> 菠萝的叶冠和外形先保留。果身上的亮点排得太整齐，看起来像玉米。把几处亮点错开，和上一版并排给我看。
+
+同一轮可以试改多次。如果新稿反而更难辨认，就退回前一版，再试另一种改法。你不必把这些建议全部写进第一条提示词。
+
+## 继续编辑
+
+PixelPad 把画布、预览和导出图分开保存。以 `work/item.json` 为例：
+
+| 你要做什么 | 保留或打开什么 |
+| --- | --- |
+| 换个会话接着画 | `work/item.json`，包含像素、调色板，以及可选的部件标注和设计记录 |
+| 看刚才的修改，或保留撤销记录 | `work/_pixelpad/item/`，包含原尺寸、放大、棋盘格预览和操作历史 |
+| 在游戏或其他项目里使用 | `work/item.png`，不带棋盘格、编号或标注的透明成品 |
+
+画布可以记录每个像素属于哪个部件。比如给苹果的果身、叶片和果柄分别做标记后，你可以让代理“把叶子向左移一格，果柄不要动”。如果只画一个小图标，也可以直接落笔，不必先给每个部件命名。
+
+## 画板命令
+
+用代理创作时可以跳过这一节。想先确认画板能用，在仓库根目录运行以下命令。示例会在新的 16×16 画布上画一条由五个红黄像素组成的短线。
+
+```text
+python -X utf8 "skills/draw-pixel-art/scripts/pixelpad.py" create "work/item.json" --size 16x16 --palette "1=#C13436;2=#FBB244"
+python -X utf8 "skills/draw-pixel-art/scripts/pixelpad.py" paint "work/item.json" --do "row 3 4 1 1 2 2 1"
+python -X utf8 "skills/draw-pixel-art/scripts/pixelpad.py" export "work/item.json" --scale 8
 ```
 
-- 按参考图创作与自审时，模型必须具备**直接看图**能力。
+打开 `work/item.png` 查看原图，或打开 `work/item-8x.png` 查看 128×128 的最近邻放大图。再次试画时，换一个画布文件名，避免与已有作品重名。
 
-### 通用中性入口（不依赖任何特定客户端）
+<details>
+<summary>进阶示例：标记部件、局部换色、锁定轮廓和比较版本</summary>
 
-将 `skills/draw-pixel-art/` 放在项目内或任意可读路径，直接向代理发出请求：
+下面用色块代表饼底、奶酪、番茄和罗勒叶。先看每个像素属于哪个部件，再锁定轮廓，只给叶片换色，最后把两个版本放在一起比较。
 
-> 请读取 `skills/draw-pixel-art/SKILL.md`，按其中的构图、分轮循环与 PixelPad 流程，参考我提供的图片逐格绘制一张 32×32 透明底像素画。每完成一组有效落笔后查看自动生成的预览图并按需修正，最后保留可编辑画布并导出成品 PNG。
-
-不同客户端（Gemini CLI / Claude Code / Codex / VS Code / 手动方式）的安装目录与可选 MCP 配置见 [客户端安装与适配说明](docs/integrations.md)。
-
-## 渐进式绘画知识体系
-
-| 文档 | 何时加载 | 解决的核心问题 |
-| --- | --- | --- |
-| [SKILL.md](skills/draw-pixel-art/SKILL.md) | 入口必读 | 视觉与工具边界、轮内循环、阶段与症状路由、跨会话恢复与交付标准 |
-| [00 · 构图与摆盘](skills/draw-pixel-art/references/00-composition.md) | 动笔前 | 用途、显示尺寸、主焦点、视角与补形边界、疏密与设计记忆 |
-| [01 · 基础绘制](skills/draw-pixel-art/references/01-foundation.md) | 第一轮 | 先大型轮廓与负形，再立中型结构（分组、叠压、连接、厚度、重复实体与 `obj` 归属） |
-| [02 · 光影与色彩](skills/draw-pixel-art/references/02-color.md) | 第二轮 | 锁形下先分整组亮暗，再落接触影、宽到窄调色、色相偏移与局部纹理 |
-| [03 · 综合诊断与精修](skills/draw-pixel-art/references/03-refine.md) | 第三轮 | 先诊断再改；优先误读与中层关系，再形体材质，最后微细节清理 |
-| [04 · 可选描边](skills/draw-pixel-art/references/04-outline.md) | 按需第四轮 | 背景吞边或风格需要时测试分部深色边、选择性彩边或外轮廓 |
-| [专题 · 尺寸与大中小层次](skills/draw-pixel-art/references/topic-scale-and-structure.md) | 32/64/128 或非方形 | 区分大/中/微三层结构，解决大图跳过中层直接堆微细节 |
-| [专题 · 形体概括与夸张](skills/draw-pixel-art/references/topic-form-and-exaggeration.md) | 挤糊/误读/手眼 | 必读特征预算、拆形减法夸张、手眼符号化、间距与切线 |
-| [专题 · 材质与重复纹理](skills/draw-pixel-art/references/topic-materials.md) | 材质/纹样/地块 | 六类材质光影规律、实体与纹理区分、3×3 无缝地块去机械节律 |
-| [专题 · 审美诊断与修改](skills/draw-pixel-art/references/topic-diagnosis.md) | 发平/脏碎/条带/AA | 六大诊断维度、九种检查法、症状→最小处方与停止纪律 |
-| [PixelPad 画板操作](skills/draw-pixel-art/references/pixelpad.md) | 操作画板时 | 统一 CLI、语义选区与对象操作、自动预览目录、审稿板与可选 MCP |
-
-## 最短可运行示例（PixelPad CLI）
-
-以下命令演示创建画布、写入设计记忆、按语义对象批量落笔、按对象查看局部全局编号与语义归属、用语义选区局部换色与平移、分叉锁形、导出成品及生成人类审稿板：
-
-```sh
+```text
 python -X utf8 "skills/draw-pixel-art/scripts/pixelpad.py" create "work/demo.json" --size 32x32 --palette "1=#C97A34;2=#F4C44E;3=#D6382E;4=#4D9832" --goal "32x32 切片示例"
 python -X utf8 "skills/draw-pixel-art/scripts/pixelpad.py" design "work/demo.json" --must-keep "罗勒叶压住番茄" --relations "leaf_1 压在 tomato 之上"
 python -X utf8 "skills/draw-pixel-art/scripts/pixelpad.py" paint "work/demo.json" --do "obj crust role=support" "rect 4 4 4 20 1" "obj cheese role=support" "rect 8 6 16 14 2" "obj tomato role=hero z=2" "rect 12 9 6 6 3" "obj leaf_1 role=hero z=3" "rect 15 11 5 4 4"
 python -X utf8 "skills/draw-pixel-art/scripts/pixelpad.py" inspect "work/demo.json"
 python -X utf8 "skills/draw-pixel-art/scripts/pixelpad.py" view "work/demo.json" "work/demo-semantic.png" --mode semantic
 python -X utf8 "skills/draw-pixel-art/scripts/pixelpad.py" view "work/demo.json" "work/demo-leaf.png" --mode numbered --obj leaf_1
-python -X utf8 "skills/draw-pixel-art/scripts/pixelpad.py" paint "work/demo.json" --do "colors 5=#76C442" "replace obj:leaf_1 4 5" "move leaf_1 -1 1"
-python -X utf8 "skills/draw-pixel-art/scripts/pixelpad.py" branch "work/demo.json" "work/02-color.json" --lock-shape --stage color --export
-python -X utf8 "skills/draw-pixel-art/scripts/pixelpad.py" board "work/review.png" "work/demo.json" "work/02-color.json" --labels "基础稿,上色起点" --recommend 2
+python -X utf8 "skills/draw-pixel-art/scripts/pixelpad.py" branch "work/demo.json" "work/02-color.json" --lock-shape --stage color
+python -X utf8 "skills/draw-pixel-art/scripts/pixelpad.py" paint "work/02-color.json" --do "colors 5=#76C442" "replace obj:leaf_1 4 5"
+python -X utf8 "skills/draw-pixel-art/scripts/pixelpad.py" export "work/02-color.json" --scale 16
+python -X utf8 "skills/draw-pixel-art/scripts/pixelpad.py" board "work/review.png" "work/demo.json" "work/02-color.json" --labels "基础稿,上色稿" --recommend 2
 ```
 
-- 每次有效改动自动刷新 `work/_pixelpad/demo/` 下的最新工作预览（1×、干净放大、纯透明棋盘格、前后对比与局部聚焦）。
-- 简单任务可省略所有 `obj ...` 指令，直接用 `row`、`col`、`rect`、`px`、`fill` 逐格绘制。
+`work/demo-semantic.png` 显示部件归属，`work/demo-leaf.png` 显示叶片附近的像素编号。`work/02-color.png` 是新版本，`work/review.png` 把两版排在一起。完整选区、撤销和视图参数见 [PixelPad 操作手册](skills/draw-pixel-art/references/pixelpad.md)。
 
-## 作品展示与评测
+</details>
 
-新版架构完成后的新模型对照作品将在真实重测后归档展示；现阶段提供完整可复现的触发测试集、绘画质量对照评测流程与人工双盲评分表，见 [触发评估与绘画质量对照测试方案](docs/evaluation.md)。
+## 绘画指南
 
-## 仓库结构
+想了解模型怎样做取舍，从 [Skill 入口](skills/draw-pixel-art/SKILL.md) 开始，也可以直接按遇到的问题查阅。
+
+| 遇到的问题 | 对应的画法 |
+| --- | --- |
+| 原图信息太多，画不下 | [构图与摆放](skills/draw-pixel-art/references/00-composition.md) · [按尺寸分配细节](skills/draw-pixel-art/references/topic-scale-and-structure.md) |
+| 轮廓看起来像另一种东西 | [基础造型](skills/draw-pixel-art/references/01-foundation.md) · [形体概括与夸张](skills/draw-pixel-art/references/topic-form-and-exaggeration.md) |
+| 画面扁平，纹理重复 | [光影与色彩](skills/draw-pixel-art/references/02-color.md) · [材质、重复纹理与无缝地块](skills/draw-pixel-art/references/topic-materials.md) |
+| 越改越乱，不知道保留哪一版 | [精修](skills/draw-pixel-art/references/03-refine.md) · [诊断与针对性修改](skills/draw-pixel-art/references/topic-diagnosis.md) |
+| 换成浅色或深色背景就看不清边缘 | [可选描边与背景适配](skills/draw-pixel-art/references/04-outline.md) |
+
+## 常见问题
+
+| 问题 | 常见原因 | 解决办法 |
+| --- | --- | --- |
+| 代理找不到 Skill | 客户端没有自动发现该目录 | 直接给出 `SKILL.md` 的实际路径，确认同级的 `references/` 和 `scripts/` 都在。 |
+| 能保存 JSON，却没有预览 | 运行画板的 Python 缺少 Pillow，或关闭了预览 | 在同一个 Python 环境安装 Pillow，检查 `--no-preview` 和 `PIXELPAD_NO_PREVIEW`。 |
+| 代理知道 PNG 路径，却说不出画面内容 | 客户端只传回了文字，或模型不能看图 | 让支持视觉的模型直接打开 PNG，或按[接入指南](docs/integrations.md)配置能回传图片的客户端。 |
+| 没有配置 MCP，能画图吗？ | 客户端没有接入画板服务 | 可以直接使用命令行。可选的 `pixelpad_mcp.py` 通过标准输入输出通信，不监听网络端口；渲染图片仍需 Pillow。 |
+
+## 参与项目
+
+如果你发现工具错误，可以在仓库提 Issue，附上复现步骤、运行环境和最小画布。反馈画面问题时，原尺寸 PNG 和修改前后的对照图比单张放大截图更有用。
+
+要贡献改动，先 Fork 仓库并新建分支。较大的改动先开 Issue 讨论。提交 Pull Request 时说明改动内容、验证方法和结果。
+
+| 位置 | 用途 |
+| --- | --- |
+| `skills/draw-pixel-art/` | 可独立复制的 Skill，包含绘画指南、画布核心、渲染器、命令行和 MCP 适配器 |
+| `docs/` | [客户端接入](docs/integrations.md)、[作品展示](docs/showcase/README.md)、[评测方案](docs/evaluation.md)和[原理映射](docs/principles-mapping.md) |
+| `tests/` | 画布操作、图像导出、跨目录使用和 MCP 协议测试 |
+
+项目无需编译。安装 Pillow 后，在仓库根目录运行测试：
 
 ```text
-skills/draw-pixel-art/          独立可复制的开放 Agent Skill 核心包
-  ├── SKILL.md
-  ├── references/               构图、四轮详文、四个深度专题与 PixelPad 操作文档
-  └── scripts/
-      ├── pixelpad_core.py      pixelpad/2 数据模型、语义对象、操作引擎与撤销历史
-      ├── pixelpad_render.py    多视图渲染、纯透明棋盘格、语义图、审稿板与自动预览
-      ├── pixelpad.py           独立跨平台 CLI 入口
-      └── pixelpad_mcp.py       可选零依赖本地 stdio MCP 图像回传适配器
-docs/
-  ├── integrations.md           客户端安装目录、视觉反馈模式与可选 MCP 配置
-  ├── integrations/codex/       可选 Codex UI 元数据示例（非核心依赖）
-  ├── evaluation.md             触发评估与绘画质量对照测试方案
-  ├── principles-mapping.md     原理来源映射与设计核对（维护用）
-  └── assets/references/        共用的测试参考照片
-tests/                          自动化功能、语义一致性、跨路径可移植性与 MCP 协议测试
+python -B -X utf8 -m unittest discover -s tests -v
 ```
 
-仓库目前尚未指定许可证。
+测试通过时，终端末尾显示 `OK`。自动化测试核对画板行为，作品质量需要另行看图评估。
+
+## 许可与图片来源
+
+Pixel Painter 的代码和随附文档采用 [MIT 许可证](LICENSE)。你可以使用、修改和分发它们，包括用于商业项目。分发副本或实质性部分时，需保留版权声明和许可声明。
+
+参考图片不随项目代码一并授权。猫咪参考图由 AI 生成，苹果和菠萝使用网络参考照片。香蕉参考照片 [Banana-Single](https://commons.wikimedia.org/wiki/File:Banana-Single.jpg) 由 Evan-Amos 拍摄，采用 [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) 许可，展示时等比缩小。CC BY-SA 3.0 仅指这张香蕉参考照片。
