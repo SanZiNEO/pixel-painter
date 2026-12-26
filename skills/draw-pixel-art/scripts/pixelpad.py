@@ -1,365 +1,455 @@
-"""Indexed canvas. All coordinates and cell IDs start at 1. Colour 0 erases."""
+"""PixelPad CLI: indexed pixel canvas with automatic visual feedback previews.
+
+Coordinates and cell IDs start at 1 (top-left, row-major). Colour 0 erases.
+Requires Python 3.10+. PNG rendering requires Pillow 10.1+; pass --no-preview
+(or set PIXELPAD_NO_PREVIEW=1) for pure-JSON workflows without Pillow.
+"""
+
+from __future__ import annotations
 
 import argparse
 import json
 import os
-import re
 import sys
-import tempfile
-from collections import Counter
 from pathlib import Path
 
+# Ensure sibling pixelpad_core.py can be imported from any working directory or path.
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
 
-FORMAT = 'pixel-painter/1'
-HISTORY = 20
-STROKES = {
-    'fill': 'IDS INDEX  (e.g. "1~3,9,12~17" 2)',
-    'px': 'X Y INDEX',
-    'row': 'Y X INDEX...  (e.g. 3 2 1 2*5 1)',
-    'col': 'X Y INDEX...',
-    'rect': 'X Y WIDTH HEIGHT INDEX',
-    'colors': '"1=#B53542;2=#FBB244"  (replace or append palette entries)',
-}
+import pixelpad_core as core
 
 
-def check(condition, message):
-    if not condition:
-        raise ValueError(message)
+def _auto_preview_enabled(args: argparse.Namespace) -> bool:
+    if getattr(args, 'no_preview', False):
+        return False
+    env = os.environ.get('PIXELPAD_NO_PREVIEW', '').strip().lower()
+    return env not in ('1', 'true', 'yes', 'on')
 
 
-def color(value):
-    check(isinstance(value, str) and re.fullmatch(r'#[0-9A-Fa-f]{6}', value),
-          f'Expected #RRGGBB, got {value!r}')
-    return value.upper()
-
-
-def set_colors(palette, spec):
-    seen = set()
-    for entry in spec.split(';'):
-        key, separator, value = entry.strip().partition('=')
-        check(separator and key.isdecimal(), f'Invalid palette assignment: {entry!r}')
-        index = int(key)
-        check(index not in seen, f'Duplicate palette index {index}')
-        seen.add(index)
-        if index == 0:
-            check(value == 'transparent', 'Index 0 must stay transparent')
-            continue
-        check(index <= len(palette) and index < 256,
-              f'Palette entries must be consecutive (next: {len(palette)}, maximum: 255)')
-        item = {'i': index, 'v': color(value)}
-        if index == len(palette):
-            palette.append(item)
-        else:
-            palette[index] = item
-
-
-def dimensions(width, height):
-    check(all(type(side) is int and 1 <= side <= 128 for side in (width, height)),
-          'Width and height must each be 1..128')
-
-
-def new_canvas(size, spec):
-    width, height = map(int, size.lower().replace('×', 'x').split('x'))
-    dimensions(width, height)
-    palette = [{'i': 0, 'v': 'transparent'}]
-    if spec:
-        set_colors(palette, spec)
-    return {'format': FORMAT, 'w': width, 'h': height, 'palette': palette,
-            'grid': [[0] * width for _ in range(height)], 'locked': False, 'undo': []}
-
-
-def validate(board):
-    width, height = board['w'], board['h']
-    dimensions(width, height)
-    palette = board['palette']
-    check(isinstance(palette, list) and 1 <= len(palette) <= 256, 'Invalid palette size')
-    for index, entry in enumerate(palette):
-        check(entry['i'] == index, 'Palette indices must start at 0 and be consecutive')
-        if index == 0:
-            check(entry['v'] == 'transparent', 'Index 0 must be transparent')
-        else:
-            color(entry['v'])
-    grid = board['grid']
-    check(len(grid) == height and all(len(row) == width for row in grid), 'Grid size mismatch')
-    check(all(type(value) is int and 0 <= value < len(palette) for row in grid for value in row),
-          'Unknown palette index in grid')
-
-
-def load(path):
-    check(path.suffix.lower() == '.json', 'Input must be a pixelpad JSON canvas')
-    board = json.loads(path.read_text(encoding='utf-8-sig'))
-    validate(board)
-    return board
-
-
-def save(path, board, create=False):
-    check(path.suffix.lower() == '.json', 'Canvas filename must end in .json')
-    validate(board)
-    board['name'] = path.stem
-    data = json.dumps(board, ensure_ascii=False, separators=(',', ':')) + '\n'
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if create:
-        with path.open('x', encoding='utf-8') as stream:
-            stream.write(data)
-        return
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
-        temporary = Path(stream.name)
-    try:
-        temporary.write_text(data, encoding='utf-8')
-        os.replace(temporary, path)
-    finally:
-        temporary.unlink(missing_ok=True)
-
-
-def select_ids(spec, limit):
-    selected = set()
-    for group in spec.replace('，', ',').replace('～', '~').split(','):
-        match = re.fullmatch(r'(\d+)(?:~(\d+))?', group.strip())
-        check(match, f'Invalid cell selection: {group!r}. Use 1,3 or 1~3')
-        start = int(match[1])
-        end = int(match[2] or match[1])
-        check(1 <= start <= end <= limit, f'Invalid range {group!r}, expected 1..{limit}')
-        selected.update(range(start, end + 1))
-    return sorted(selected)
-
-
-def bounds(board, left, top, width, height):
-    check(width > 0 and height > 0 and 1 <= left <= board['w'] - width + 1
-          and 1 <= top <= board['h'] - height + 1,
-          f"Area ({left},{top}) {width}x{height} is outside {board['w']}x{board['h']}")
-
-
-def stroke(board, words):
-    grid = board['grid']
-    width = board['w']
-
-    def paint(column, row, index):
-        check(0 <= index < len(board['palette']), f'Unknown palette index {index}')
-        if board['locked'] and bool(grid[row][column]) != bool(index):
-            raise ValueError(f'Shape locked: cell {row * width + column + 1} cannot change opacity')
-        grid[row][column] = index
-
-    match words:
-        case ['colors', spec]:
-            set_colors(board['palette'], spec)
-        case ['fill', spec, shade]:
-            for cell in select_ids(spec, width * board['h']):
-                row, column = divmod(cell - 1, width)
-                paint(column, row, int(shade))
-        case ['px', left, top, shade]:
-            bounds(board, int(left), int(top), 1, 1)
-            paint(int(left) - 1, int(top) - 1, int(shade))
-        case ['rect', left, top, across, down, shade]:
-            left, top, across, down = map(int, (left, top, across, down))
-            bounds(board, left, top, across, down)
-            for row in range(top - 1, top - 1 + down):
-                for column in range(left - 1, left - 1 + across):
-                    paint(column, row, int(shade))
-        case ['row' | 'col' as direction, first, second, *tokens] if tokens:
-            horizontal = direction == 'row'
-            left, top = (int(second), int(first)) if horizontal else (int(first), int(second))
-            indices = []
-            for token in tokens:
-                run = re.fullmatch(r'(\d+)(?:\*(\d+))?', token)
-                check(run, f'Invalid colour run: {token!r}. Use INDEX or INDEX*COUNT')
-                count = int(run[2] or 1)
-                check(1 <= count <= 128 - len(indices), 'Empty or oversized row/column')
-                indices.extend([int(run[1])] * count)
-            bounds(board, left, top, len(indices) if horizontal else 1, 1 if horizontal else len(indices))
-            for offset, index in enumerate(indices):
-                paint(left - 1 + (offset if horizontal else 0), top - 1 + (0 if horizontal else offset), index)
-        case _:
-            raise ValueError('Expected a stroke: fill, px, row, col, rect or colors')
-
-
-def edit(args, board):
-    check(board.get('format') == FORMAT, 'Use fork to make an editable copy of this legacy canvas')
-    if args.command == 'undo':
-        check(1 <= args.steps <= len(board['undo']), f"Available undo steps: {len(board['undo'])}")
-        for _ in range(args.steps):
-            prior = board['undo'].pop()
-            board['palette'] = prior['palette']
-            for number, row in prior['rows']:
-                board['grid'][number] = row
-        save(args.canvas, board)
-        print(f'Undone: {args.steps}')
+def _print_result(payload: dict, as_json: bool) -> None:
+    if as_json:
+        print(json.dumps(payload, ensure_ascii=False))
         return
 
-    before = [row.copy() for row in board['grid']]
-    palette = board['palette'].copy()
-    if args.command == 'batch':
-        data = sys.stdin.read() if args.file == '-' else Path(args.file).read_text(encoding='utf-8-sig')
-        for number, line in enumerate(data.lstrip('\ufeff').splitlines(), 1):
-            if line.strip():
-                try:
-                    stroke(board, line.split())
-                except ValueError as error:
-                    raise ValueError(f'Line {number}: {error}') from error
-    else:
-        stroke(board, [args.command, *args.words])
-
-    changed = [(number, row) for number, row in enumerate(before) if row != board['grid'][number]]
-    cells = sum(old != new for number, row in changed for old, new in zip(row, board['grid'][number]))
-    palette_changed = palette != board['palette']
-    if args.dry_run:
-        print('Dry run only.')
-    elif changed or palette_changed:
-        board['undo'].append({'rows': changed, 'palette': palette})
-        board['undo'] = board['undo'][-HISTORY:]
-        save(args.canvas, board)
-    print(f'Changed indices: {cells}; palette changed: {palette_changed}')
-
-
-def describe(board, spec=None):
-    width, height = board['w'], board['h']
-    grid = board['grid']
-    if spec is not None:
-        for cell in select_ids(spec, width * height):
-            row, column = divmod(cell - 1, width)
-            index = grid[row][column]
-            print(f"{cell}: x={column+1} y={row+1} index={index} {board['palette'][index]['v']}")
+    rev = payload.get('rev', 0)
+    if payload.get('dry_run'):
+        print(
+            f"Dry run only (rev r{rev}). "
+            f"Would change: {payload['index_changed']} index cells, "
+            f"{payload['visual_changed']} visual cells; "
+            f"palette changed: {payload['palette_changed']}."
+        )
         return
-    counts = Counter(value for row in grid for value in row)
-    print(f"{width}x{height} | locked={board.get('locked', False)} | undo={len(board.get('undo', []))}")
-    for entry in board['palette']:
-        index = entry['i']
-        print(f"{index:3} {entry['v']:<11} {counts[index]:5} px")
+
+    if 'steps_undone' in payload:
+        print(
+            f"Undone: {payload['steps_undone']} | rev=r{rev} | "
+            f"visual_changed={payload['visual_changed']} | undo_left={payload['undo_depth']}"
+        )
+    elif 'committed' in payload:
+        if not payload['committed']:
+            print(f"No changes; revision unchanged (r{rev}).")
+            return
+        bbox = payload.get('bbox')
+        bbox_text = f"({bbox[0]},{bbox[1]}) {bbox[2]}x{bbox[3]}" if bbox else 'none'
+        print(
+            f"Committed r{rev} | changed_indices={payload['index_changed']} | "
+            f"visual_changed={payload['visual_changed']} | shape_changed={payload['shape_changed']} | "
+            f"palette_changed={payload['palette_changed']} | area={bbox_text} | undo={payload['undo_depth']}"
+        )
+
+    previews = payload.get('previews') or {}
+    if previews:
+        parts = [f"{k}={v}" for k, v in previews.items()]
+        print('Previews: ' + ' | '.join(parts))
+        primary = previews.get('clean') or previews.get('checker') or previews.get('native')
+        if primary:
+            print(f'[visual] Inspect updated preview image with your image viewer: {primary}')
+    elif payload.get('preview_error'):
+        print(f"[warning] Auto-preview failed (stale previews cleared): {payload['preview_error']}")
 
 
-def ink_for(rgb):
-    def linear(channel):
-        value = channel / 255
-        return value / 12.92 if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4
-
-    red, green, blue = map(linear, rgb)
-    brightness = 0.2126 * red + 0.7152 * green + 0.0722 * blue
-    return (255, 255, 255) if brightness < 0.179 else (0, 0, 0)
-
-
-def numbered_view(board, region, colors, background):
-    from PIL import Image, ImageDraw, ImageFont
-
-    left, top, width, height = region
-    digits = len(str(board['w'] * board['h']))
-    cell_size = 40 if digits <= 4 else 48
-    font = ImageFont.load_default(size=16 if digits <= 3 else 13)
-    image = Image.new('RGB', (width * cell_size, height * cell_size))
-    draw = ImageDraw.Draw(image)
-    for row in range(height):
-        for column in range(width):
-            source_row, source_column = top - 1 + row, left - 1 + column
-            index = board['grid'][source_row][source_column]
-            blank = (246, 248, 251) if (source_row + source_column) % 2 else (231, 237, 243)
-            rgb = colors[index][:3] if index else background or blank
-            ink = ink_for(rgb)
-            line = tuple((7 * shade + mark) // 8 for shade, mark in zip(rgb, ink))
-            start_x, start_y = column * cell_size, row * cell_size
-            draw.rectangle((start_x, start_y, start_x + cell_size - 1, start_y + cell_size - 1), fill=rgb)
-            draw.line([(start_x, start_y + cell_size - 1), (start_x, start_y),
-                       (start_x + cell_size - 1, start_y)], fill=line)
-            label = str(source_row * board['w'] + source_column + 1)
-            center = (start_x + cell_size // 2, start_y + cell_size // 2)
-            draw.text(center, label, font=font, anchor='mm', fill=ink)
-    return image
-
-
-def render(board, target, background, scale=1, mode='plain', region=None):
-    from PIL import Image, ImageOps
-
-    check(target.suffix.lower() == '.png', 'Output must end in .png')
-    region = region or (1, 1, board['w'], board['h'])
-    bounds(board, *region)
-    left, top, width, height = region
-    check(1 <= scale <= 64 and scale * max(width, height) <= 4096, 'Invalid scale: 1..64, max 4096 px per side')
-    colors = [(0, 0, 0, 0)] + [(*bytes.fromhex(entry['v'][1:]), 255) for entry in board['palette'][1:]]
-    background = tuple(bytes.fromhex(color(background)[1:])) if background else None
-    if mode == 'numbered':
-        check(scale == 1, 'Numbered cells are enlarged automatically; omit --scale')
-        image = numbered_view(board, region, colors, background)
-    else:
-        image = Image.new('RGBA', (width, height))
-        if mode == 'silhouette':
-            colors = [(0, 0, 0, rgba[3]) for rgba in colors]
-        image.putdata([colors[index] for row in board['grid'][top-1:top-1+height]
-                       for index in row[left-1:left-1+width]])
-        if mode == 'gray':
-            alpha = image.getchannel('A')
-            image = ImageOps.grayscale(image)
-            image = image.convert('RGBA')
-            image.putalpha(alpha)
-        if background:
-            page = Image.new('RGB', image.size, background)
-            page.paste(image, mask=image.getchannel('A'))
-            image = page
-        if scale > 1:
-            image = image.resize((width * scale, height * scale), Image.Resampling.NEAREST)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    image.save(target, format='PNG')
-    print(f'{target} ({image.width}x{image.height})')
-
-
-def arguments():
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--json', dest='as_json', action='store_true', help='Emit machine-readable JSON output')
     commands = parser.add_subparsers(dest='command', required=True)
 
-    def command(name, summary):
+    def add_canvas_cmd(name: str, summary: str, *, preview_flag: bool = False) -> argparse.ArgumentParser:
         sub = commands.add_parser(name, help=summary, description=summary)
         sub.add_argument('canvas', type=Path, help='Path to a .json canvas')
+        sub.add_argument('--json', dest='as_json', action='store_true', help='Emit JSON summary')
+        if preview_flag:
+            sub.add_argument('--no-preview', action='store_true', help='Skip auto-preview PNG generation')
         return sub
 
-    create = command('new', 'New transparent canvas. Index 0 is reserved.')
-    create.add_argument('--size', default='16x16')
+    create = add_canvas_cmd('new', 'New transparent canvas. Index 0 is reserved.', preview_flag=True)
+    create.add_argument('--size', default='16x16', help='WIDTHxHEIGHT (each 1..128, e.g. 16x16, 32x24)')
     create.add_argument('--palette', help='"1=#C13436;2=#FBB244"')
-    branch = command('fork', 'Independent copy, optionally preserving the opaque mask')
+
+    branch = add_canvas_cmd('fork', 'Independent copy, optionally preserving the opaque mask', preview_flag=True)
     branch.add_argument('destination', type=Path)
     branch.add_argument('--lock-shape', action='store_true')
-    for name, summary in STROKES.items():
-        sub = command(name, summary)
+
+    ckpt = add_canvas_cmd(
+        'checkpoint',
+        'Save a frozen stage copy without clearing working undo history',
+        preview_flag=True,
+    )
+    ckpt.add_argument('destination', type=Path)
+    ckpt.add_argument('--lock-shape', action='store_true')
+    ckpt.add_argument('--export', dest='do_export', action='store_true', help='Also export formal PNGs for the checkpoint')
+    ckpt.add_argument('--scale', type=int, default=None, help='Export scale when --export is set')
+    ckpt.add_argument('--bg', help='"#RRGGBB" background when --export is set')
+
+    for name, summary in core.STROKES.items():
+        sub = add_canvas_cmd(name, summary, preview_flag=True)
         sub.add_argument('words', nargs='+', metavar='VALUE')
         sub.add_argument('--dry-run', action='store_true')
-    batch = command('batch', 'Apply one stroke per line as a single undoable edit')
+
+    batch = add_canvas_cmd('batch', 'Apply one stroke per line as a single undoable edit', preview_flag=True)
     batch.add_argument('file', help='UTF-8 text file, or - for stdin')
     batch.add_argument('--dry-run', action='store_true')
-    command('undo', 'Undo one or more edits').add_argument('steps', type=int, nargs='?', default=1)
-    command('get', 'Read IDs, coordinates and colours').add_argument('ids')
-    command('info', 'Inspect palette, counts, lock and undo depth')
-    view = command('view', 'Render a preview without changing the canvas')
+
+    undo_cmd = add_canvas_cmd('undo', 'Undo one or more edits', preview_flag=True)
+    undo_cmd.add_argument('steps', type=int, nargs='?', default=1)
+
+    get_cmd = add_canvas_cmd('get', 'Read IDs, coordinates and colours')
+    get_cmd.add_argument('ids')
+
+    add_canvas_cmd('info', 'Inspect palette, counts, revision, lock and undo depth')
+    add_canvas_cmd('history', 'List available undo snapshots on this canvas')
+
+    view = add_canvas_cmd('view', 'Render an on-demand inspection view without changing the canvas')
     view.add_argument('output', type=Path)
     view.add_argument('--region', type=int, nargs=4, metavar=('X', 'Y', 'WIDTH', 'HEIGHT'))
+    view.add_argument('--scale', type=int, default=1)
+    view.add_argument('--bg', help='"#RRGGBB"; default: transparent (or checker for numbered/checker modes)')
+    view.add_argument('--tile', type=int, default=1, help='Repeat canvas NxN (e.g. 3 for 3x3 seamless tile check)')
+    view.add_argument('--tile-seam', action='store_true', help='Draw subtle tile boundary guides when --tile > 1')
+    view.add_argument('--full', action='store_true', help='Allow full-canvas numbered view on large canvases (>32x32)')
     modes = view.add_mutually_exclusive_group()
-    for mode in ('numbered', 'gray', 'silhouette'):
+    for mode in ('numbered', 'gray', 'silhouette', 'checker', 'grid', 'bg-pair'):
         modes.add_argument('--' + mode, dest='mode', action='store_const', const=mode)
-    export = command('export', 'Write native PNG and enlarged preview beside the canvas')
-    export.add_argument('--numbered', action='store_true', help='Also export a full numbered preview')
-    for sub, scale in ((view, 1), (export, 16)):
-        sub.add_argument('--scale', type=int, default=scale)
-        sub.add_argument('--bg', help='"#RRGGBB"; default: transparent, checker for numbered cells')
-    return parser.parse_args()
+
+    compare = add_canvas_cmd('compare', 'Render a before/after visual comparison (vs previous undo or another JSON)')
+    compare.add_argument('output', type=Path)
+    compare.add_argument('--against', type=Path, help='Earlier/other JSON canvas to compare against (default: previous undo)')
+    compare.add_argument('--diff', action='store_true', help='Include a third diff highlight panel')
+    compare.add_argument('--scale', type=int, default=None)
+    compare.add_argument('--bg', help='"#RRGGBB"; default: transparent checkerboard')
+
+    diff_cmd = commands.add_parser('diff', help='Compare two JSON canvases and report exact cell/palette differences')
+    diff_cmd.add_argument('before', type=Path)
+    diff_cmd.add_argument('after', type=Path)
+    diff_cmd.add_argument('--output', type=Path, help='Optional PNG path for visual before/after/diff comparison')
+    diff_cmd.add_argument('--scale', type=int, default=None)
+    diff_cmd.add_argument('--bg', help='"#RRGGBB"; default: transparent checkerboard')
+    diff_cmd.add_argument('--json', dest='as_json', action='store_true')
+
+    export = add_canvas_cmd('export', 'Write formal deliverable PNGs beside the canvas')
+    export.add_argument('--scale', type=int, default=None, help='Integer preview scale (default: 16 for <=32, 8 for <=64, 4 for <=128)')
+    export.add_argument('--bg', help='"#RRGGBB"; default: transparent')
+    export.add_argument('--checker', action='store_true', help='Also export a pure transparent-checkerboard preview')
+    export.add_argument('--numbered', action='store_true', help='Also export a numbered preview')
+    export.add_argument('--full', action='store_true', help='Allow full numbered export on large canvases (>32x32)')
+
+    board_cmd = commands.add_parser('board', help='Build a modular human-review board from real existing stage canvases')
+    board_cmd.add_argument('output', type=Path, help='Output .png path')
+    board_cmd.add_argument('canvases', type=Path, nargs='+', help='1..8 stage .json files')
+    board_cmd.add_argument('--labels', help='Comma-separated stage titles (defaults to file stems)')
+    board_cmd.add_argument('--title', default='PixelPad Review Board', help='Header title')
+    board_cmd.add_argument('--recommend', type=int, default=None, help='1-based index of recommended stage')
+    board_cmd.add_argument('--ref', type=Path, default=None, help='Optional reference image pasted unmodified for human review only')
+    board_cmd.add_argument('--scale', type=int, default=None)
+    board_cmd.add_argument('--bg', help='"#RRGGBB"; default: transparent checkerboard')
+    board_cmd.add_argument('--json', dest='as_json', action='store_true')
+
+    return parser
 
 
-def main():
-    args = arguments()
-    path = args.canvas
+def main(argv: list[str] | None = None) -> None:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    as_json = bool(getattr(args, 'as_json', False))
+
     if args.command == 'new':
-        save(path, new_canvas(args.size, args.palette), create=True)
+        board = core.new_canvas(args.size, args.palette)
+        core.save_canvas(args.canvas, board, create=True)
+        preview = core.refresh_work_previews(args.canvas, board, enabled=_auto_preview_enabled(args))
+        payload = {
+            'canvas': str(args.canvas),
+            'w': board['w'],
+            'h': board['h'],
+            'rev': board['rev'],
+            'previews': preview['files'],
+            'preview_error': preview['error'],
+        }
+        if as_json:
+            print(json.dumps(payload, ensure_ascii=False))
+        else:
+            print(f"Created {args.canvas} ({board['w']}x{board['h']}, r0)")
+            if preview['files']:
+                print('Previews: ' + ' | '.join(f'{k}={v}' for k, v in preview['files'].items()))
+            elif preview['error']:
+                print(f"[warning] Auto-preview failed: {preview['error']}")
         return
-    board = load(path)
-    if args.command == 'fork':
-        copy = {key: board[key] for key in ('w', 'h', 'palette', 'grid')}
-        copy.update(format=FORMAT, locked=args.lock_shape, undo=[])
-        save(args.destination, copy, create=True)
-    elif args.command in ('info', 'get'):
-        describe(board, getattr(args, 'ids', None))
-    elif args.command == 'view':
-        render(board, args.output, args.bg, args.scale, args.mode or 'plain', args.region)
-    elif args.command == 'export':
-        check(args.scale > 1, 'Preview scale must be greater than 1')
-        render(board, path.with_name(f'{path.stem}-{args.scale}x.png'), args.bg, args.scale)
-        render(board, path.with_suffix('.png'), args.bg)
+
+    if args.command == 'diff':
+        before = core.load_canvas(args.before)
+        after = core.load_canvas(args.after)
+        diff = core.compute_diff(before, after)
+        out_info = None
+        if args.output:
+            img = core.render_compare_image(
+                before,
+                after,
+                scale=args.scale,
+                background=args.bg,
+                include_diff=True,
+                labels=(args.before.stem, args.after.stem),
+            )
+            w, h = core.save_png_atomic(img, args.output)
+            out_info = f'{args.output} ({w}x{h})'
+        payload = {
+            'before': str(args.before),
+            'after': str(args.after),
+            'index_changed': diff['index_changed'],
+            'visual_changed': diff['visual_changed'],
+            'shape_changed': diff['shape_changed'],
+            'palette_changed': diff['palette_changed'],
+            'bbox': diff['bbox'],
+            'sample_ids': diff['changed_ids'][:64],
+            'output': str(args.output) if args.output else None,
+        }
+        if as_json:
+            print(json.dumps(payload, ensure_ascii=False))
+        else:
+            bbox = diff['bbox']
+            bbox_text = f"({bbox[0]},{bbox[1]}) {bbox[2]}x{bbox[3]}" if bbox else 'none'
+            print(
+                f"Diff {args.before.name} -> {args.after.name}: "
+                f"visual_changed={diff['visual_changed']} | index_changed={diff['index_changed']} | "
+                f"shape_changed={diff['shape_changed']} | palette_changed={diff['palette_changed']} | area={bbox_text}"
+            )
+            if diff['changed_ids']:
+                shown = ','.join(str(i) for i in diff['changed_ids'][:32])
+                extra = f" ... (+{len(diff['changed_ids']) - 32} more)" if len(diff['changed_ids']) > 32 else ''
+                print(f'Changed IDs: {shown}{extra}')
+            if out_info:
+                print(out_info)
+        return
+
+    if args.command == 'board':
+        raw_labels = [s.strip() for s in args.labels.split(',')] if args.labels else []
+        stages = []
+        for idx, path in enumerate(args.canvases):
+            label = raw_labels[idx] if idx < len(raw_labels) and raw_labels[idx] else path.stem
+            stages.append((label, core.load_canvas(path)))
+        img = core.render_board_image(
+            stages,
+            title=args.title,
+            recommend_index=args.recommend,
+            ref_image_path=args.ref,
+            scale=args.scale,
+            background=args.bg,
+        )
+        w, h = core.save_png_atomic(img, args.output)
+        if as_json:
+            print(json.dumps({'output': str(args.output), 'width': w, 'height': h, 'stages': len(stages)}, ensure_ascii=False))
+        else:
+            print(f'{args.output} ({w}x{h})')
+        return
+
+    path = args.canvas
+    if args.command in ('fork', 'checkpoint'):
+        board = core.load_canvas(path)
+        copy = core.clone_board(board, lock_shape=args.lock_shape)
+        core.save_canvas(args.destination, copy, create=True)
+        preview = core.refresh_work_previews(args.destination, copy, enabled=_auto_preview_enabled(args))
+        exported: list[str] = []
+        if args.command == 'checkpoint' and args.do_export:
+            eff_scale = args.scale or core.smart_export_scale(copy['w'], copy['h'])
+            core.check(eff_scale > 1, 'Preview scale must be greater than 1')
+            p_scaled = args.destination.with_name(f'{args.destination.stem}-{eff_scale}x.png')
+            p_native = args.destination.with_suffix('.png')
+            core.save_png_atomic(core.render_image(copy, background=args.bg, scale=eff_scale), p_scaled)
+            core.save_png_atomic(core.render_image(copy, background=args.bg, scale=1), p_native)
+            exported.extend([str(p_native), str(p_scaled)])
+        payload = {
+            'source': str(path),
+            'destination': str(args.destination),
+            'locked': copy['locked'],
+            'w': copy['w'],
+            'h': copy['h'],
+            'previews': preview['files'],
+            'exported': exported,
+            'preview_error': preview['error'],
+        }
+        if as_json:
+            print(json.dumps(payload, ensure_ascii=False))
+        else:
+            verb = 'Checkpointed' if args.command == 'checkpoint' else 'Forked'
+            print(f"{verb} {path} -> {args.destination} ({copy['w']}x{copy['h']}, locked={copy['locked']})")
+            if preview['files']:
+                print('Previews: ' + ' | '.join(f'{k}={v}' for k, v in preview['files'].items()))
+            if exported:
+                print('Exported: ' + ' | '.join(exported))
+        return
+
+    if args.command == 'info':
+        board = core.load_canvas(path)
+        info = core.canvas_info(board)
+        if as_json:
+            print(json.dumps(info, ensure_ascii=False))
+        else:
+            print(
+                f"{info['w']}x{info['h']} | rev=r{info['rev']} | locked={info['locked']} | "
+                f"undo={info['undo_depth']} | opaque={info['opaque_cells']}/{info['total_cells']} | "
+                f"used_colors={info['used_colors']}"
+            )
+            for entry in info['palette']:
+                print(f"{entry['i']:3} {entry['v']:<11} {entry['count']:5} px")
+        return
+
+    if args.command == 'history':
+        board = core.load_canvas(path)
+        entries = core.history_entries(board)
+        if as_json:
+            print(json.dumps({'canvas': str(path), 'rev': board.get('rev', 0), 'history': entries}, ensure_ascii=False))
+        else:
+            print(f"{path} | rev=r{board.get('rev', 0)} | undo_depth={len(entries)}")
+            for item in entries:
+                print(
+                    f"  -{item['steps_back']}: prev_rev=r{item['prev_rev']} | "
+                    f"visual_changed={item['visual_changed']} | rows={item['rows_saved']} | {item['summary']}"
+                )
+        return
+
+    if args.command == 'get':
+        board = core.load_canvas(path)
+        rows = core.query_cells(board, args.ids)
+        if as_json:
+            print(json.dumps({'canvas': str(path), 'cells': rows}, ensure_ascii=False))
+        else:
+            for item in rows:
+                print(f"{item['id']}: x={item['x']} y={item['y']} index={item['index']} {item['color']}")
+        return
+
+    if args.command == 'view':
+        board = core.load_canvas(path)
+        mode = args.mode or 'plain'
+        region = tuple(args.region) if args.region else None
+        img = core.render_image(
+            board,
+            background=args.bg,
+            scale=args.scale,
+            mode=mode,
+            region=region,
+            tile=args.tile,
+            tile_seam=args.tile_seam,
+            allow_large_numbered=args.full,
+        )
+        w, h = core.save_png_atomic(img, args.output)
+        if as_json:
+            print(json.dumps({'output': str(args.output), 'width': w, 'height': h, 'mode': mode}, ensure_ascii=False))
+        else:
+            print(f'{args.output} ({w}x{h})')
+        return
+
+    if args.command == 'compare':
+        current = core.load_canvas(path)
+        if args.against:
+            previous = core.load_canvas(args.against)
+            labels = (args.against.stem, path.stem)
+        else:
+            previous = core.reconstruct_previous_board(current, steps=1)
+            labels = ('Previous', f"Current (r{current.get('rev', 0)})")
+        img = core.render_compare_image(
+            previous,
+            current,
+            scale=args.scale,
+            background=args.bg,
+            include_diff=args.diff,
+            labels=labels,
+        )
+        w, h = core.save_png_atomic(img, args.output)
+        diff = core.compute_diff(previous, current)
+        if as_json:
+            print(json.dumps({
+                'output': str(args.output),
+                'width': w,
+                'height': h,
+                'visual_changed': diff['visual_changed'],
+                'shape_changed': diff['shape_changed'],
+                'bbox': diff['bbox'],
+            }, ensure_ascii=False))
+        else:
+            print(f"{args.output} ({w}x{h}) | visual_changed={diff['visual_changed']} | shape_changed={diff['shape_changed']}")
+        return
+
+    if args.command == 'export':
+        board = core.load_canvas(path)
+        eff_scale = args.scale if args.scale is not None else core.smart_export_scale(board['w'], board['h'])
+        core.check(eff_scale > 1, 'Preview scale must be greater than 1')
+        outputs: list[dict] = []
+
+        p_scaled = path.with_name(f'{path.stem}-{eff_scale}x.png')
+        w, h = core.save_png_atomic(core.render_image(board, background=args.bg, scale=eff_scale, mode='plain'), p_scaled)
+        outputs.append({'kind': 'scaled', 'path': str(p_scaled), 'width': w, 'height': h})
+
+        p_native = path.with_suffix('.png')
+        w, h = core.save_png_atomic(core.render_image(board, background=args.bg, scale=1, mode='plain'), p_native)
+        outputs.append({'kind': 'native', 'path': str(p_native), 'width': w, 'height': h})
+
+        if args.checker:
+            p_checker = path.with_name(f'{path.stem}-checker.png')
+            w, h = core.save_png_atomic(core.render_image(board, scale=eff_scale, mode='checker'), p_checker)
+            outputs.append({'kind': 'checker', 'path': str(p_checker), 'width': w, 'height': h})
+
         if args.numbered:
-            render(board, path.with_name(f'{path.stem}-numbered.png'), args.bg, mode='numbered')
-    else:
-        edit(args, board)
+            p_num = path.with_name(f'{path.stem}-numbered.png')
+            w, h = core.save_png_atomic(
+                core.render_image(board, background=args.bg, scale=1, mode='numbered', allow_large_numbered=args.full),
+                p_num,
+            )
+            outputs.append({'kind': 'numbered', 'path': str(p_num), 'width': w, 'height': h})
+
+        if as_json:
+            print(json.dumps({'canvas': str(path), 'rev': board.get('rev', 0), 'outputs': outputs}, ensure_ascii=False))
+        else:
+            for item in outputs:
+                print(f"{item['path']} ({item['width']}x{item['height']})")
+        return
+
+    if args.command == 'undo':
+        payload = core.undo_canvas(path, args.steps, auto_preview=_auto_preview_enabled(args))
+        _print_result(payload, as_json)
+        return
+
+    if args.command == 'batch':
+        raw = sys.stdin.read() if args.file == '-' else Path(args.file).read_text(encoding='utf-8-sig')
+        stroke_lines = [core.parse_stroke_line(line) for line in raw.lstrip('\ufeff').splitlines()]
+        payload = core.commit_strokes(
+            path,
+            stroke_lines,
+            dry_run=args.dry_run,
+            auto_preview=_auto_preview_enabled(args),
+            summary=f"batch({sum(1 for s in stroke_lines if s)} ops)",
+        )
+        _print_result(payload, as_json)
+        return
+
+    # Single stroke command: fill, px, row, col, rect, colors
+    payload = core.commit_strokes(
+        path,
+        [[args.command, *args.words]],
+        dry_run=args.dry_run,
+        auto_preview=_auto_preview_enabled(args),
+        summary=args.command,
+    )
+    _print_result(payload, as_json)
 
 
 if __name__ == '__main__':
