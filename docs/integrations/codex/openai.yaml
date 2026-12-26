@@ -1,0 +1,4 @@
+interface:
+  display_name: "逐格绘制像素画"
+  short_description: "面向不同 Agent 的逐格像素画创作与精修工具，支持构图设计、分轮审稿、按格号修色与可编辑画布导出"
+  default_prompt: "用 $draw-pixel-art 参考这张图逐格绘制像素画，先确认构图与尺寸策略，分轮检查并保留可编辑画布。"

@@ -1,4 +1,0 @@
-interface:
-  display_name: "像素画工坊"
-  short_description: "提炼形状和明暗，手绘一眼能认出的像素图标，保留各轮画布供逐格精修"
-  default_prompt: "用 $pixel-painter 把参考图设计成一眼能认出的 16×16 物品图标，保留基础稿和上色稿，附编号图方便逐格修改。"

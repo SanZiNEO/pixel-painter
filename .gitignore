@@ -8,6 +8,7 @@
 /tests/**/reference.*
 /tests/**/banana.png
 /skills/pixel-painter/references/notes/
+/skills/draw-pixel-art/references/notes/
 
 /canvas/
 /outputs/
