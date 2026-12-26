@@ -244,7 +244,7 @@ def _render_semantic_image(doc: dict[str, Any], region: tuple[int, int, int, int
     legend_rows: list[tuple[tuple[int, int, int], str]] = []
     for oid in ordered_ids:
         st = stats[oid]
-        if st['pixel_count'] == 0 and st['tree_pixel_count'] == 0:
+        if st['pixel_count'] == 0:
             continue
         suffix = f" ({st['pixel_count']}px)"
         if st['locked']:
