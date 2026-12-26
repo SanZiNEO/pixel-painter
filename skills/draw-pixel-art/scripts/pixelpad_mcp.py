@@ -613,7 +613,10 @@ def run_stdio_server() -> None:
     if hasattr(sys.stdout, 'reconfigure'):
         sys.stdout.reconfigure(encoding='utf-8')
 
-    for raw_line in sys.stdin:
+    while True:
+        raw_line = sys.stdin.readline()
+        if not raw_line:
+            break
         line = raw_line.strip()
         if not line:
             continue
