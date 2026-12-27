@@ -1,19 +1,35 @@
 """Optional zero-dependency local stdio MCP server for PixelPad v2 (pixelpad/2).
 
-Shares 100% of canvas, semantic object, history, and rendering logic with
-pixelpad_core.py and pixelpad_render.py. Speaks JSON-RPC 2.0 over stdio
-(newline-delimited JSON) and returns native MCP ImageContent blocks so
-image-capable hosts receive updated previews directly after edits.
+Shares 100% of canvas, layer, semantic object, history, and rendering logic
+with pixelpad_core.py and pixelpad_render.py (pixelpad_ops.py validates JSON
+op batches). Speaks JSON-RPC 2.0 over stdio (newline-delimited JSON) and
+returns native MCP ImageContent blocks. All file arguments are confined to
+the work root (PIXELPAD_MCP_ROOT, default current directory).
 
-Never binds any network port. All diagnostic logs go to stderr.
+The MCP stdio transport never opens a network listener. An optional shared
+HTML workbench (Node.js built-ins, 127.0.0.1 only) is started as a lightweight
+event helper; disable it with PIXELPAD_WORKBENCH=0 and suppress its one-time
+auto-open with PIXELPAD_WORKBENCH_OPEN=0. All diagnostic logs go to stderr.
 Requires Python 3.10+; PNG image return requires Pillow 10.1+.
 """
 
 from __future__ import annotations
 
 import base64
+import hashlib
+import http.client
+import inspect
 import json
+import os
+import queue
+import select
+import shutil
+import socket
+import subprocess
 import sys
+import tempfile
+import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -22,10 +38,11 @@ if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 
 import pixelpad_core as core
+import pixelpad_ops as ops
 import pixelpad_render as render
 
 SERVER_NAME = 'pixelpad'
-SERVER_VERSION = '2.0.0'
+SERVER_VERSION = '2.1.0'
 SUPPORTED_PROTOCOLS = ('2025-03-26', '2024-11-05')
 
 
@@ -35,7 +52,7 @@ TOOLS: list[dict[str, Any]] = [
         'description': (
             'Create a new pixelpad/2 canvas (action="create"), branch an existing canvas '
             '(action="branch"), or open an existing canvas (action="open") to recover its '
-            'design brief, semantic object tree, palette, and compact PNG preview.'
+            'design brief, semantic objects, layer states, palette, and compact PNG preview.'
         ),
         'inputSchema': {
             'type': 'object',
@@ -48,7 +65,7 @@ TOOLS: list[dict[str, Any]] = [
                 'goal': {'type': 'string', 'description': 'Short drawing goal stored in design memory'},
                 'stage': {'type': 'string', 'enum': list(core.VALID_STAGES)},
                 'lock_shape': {'type': 'boolean'},
-                'preview_mode': {'type': 'string', 'enum': ['checker', 'clean'], 'default': 'checker'},
+                'preview_mode': {'type': 'string', 'enum': ['checker', 'clean', 'none'], 'default': 'checker'},
             },
             'required': ['canvas'],
         },
@@ -56,26 +73,47 @@ TOOLS: list[dict[str, Any]] = [
     {
         'name': 'pixelpad_paint',
         'description': (
-            'Apply one or more unified PixelPad strokes (colors, obj, px, fill, erase, replace, '
-            'assign, move, rect, row, col) as a single atomic undoable edit, refresh previews, '
-            'and return a concise diff summary plus one compact unnumbered PNG as ImageContent.'
+            'Apply one atomic edit batch (one save, one history node, at most one PNG preview by default). '
+            'Send structured "ops" (preferred; layer-aware) or legacy string "strokes", never both. '
+            'Returns a compact revision diff and layer summary; preview_mode="none" disables the image.'
         ),
         'inputSchema': {
             'type': 'object',
             'properties': {
-                'canvas': {'type': 'string', 'description': 'Path to .json canvas'},
+                'canvas': {'type': 'string', 'description': 'Path to .json canvas inside the MCP work root'},
+                'ops': {
+                    'type': 'array',
+                    'minItems': 1,
+                    'description': (
+                        'Structured op objects, or {layer, ops:[...]} groups. Ops: '
+                        'layer{id} selects/creates; layer_move{id?,layer?,dx,dy}; layer_order{id?,layer?,index}; '
+                        'layer_hide/show/lock/unlock{id?,layer?}; colors{values:{idx:"#RRGGBB"}}; '
+                        'obj{id,name?,parent?,kind?,role?,z?,notes?}; obj_none; px{x,y,index}; '
+                        'row/col{x,y,indices|runs:[{index,count}]}; rect{x,y,w,h,index}; '
+                        'fill{selector,index}; erase{selector}; replace{selector,from,to}; '
+                        'assign{selector,id}; move{id,tree?,dx,dy}. Drawing/object ops accept layer. '
+                        'selector is exactly one of {cells:[ids]},{rect:[x,y,w,h]},{obj:id},{tree:id},'
+                        '{color:idx},{unassigned:true},{all:true}. Coordinates 1-based; index 0 is transparent.'
+                    ),
+                    'items': {'type': 'object'},
+                },
                 'strokes': {
                     'type': 'array',
                     'items': {'type': 'string'},
-                    'description': 'Stroke lines, e.g. ["obj leaf_1 parent=toppings", "row 12 20 3*5", "replace obj:leaf_1 3 4"]',
+                    'description': 'Legacy unified stroke lines; mutually exclusive with ops.',
                 },
-                'obj': {'type': 'string', 'description': 'Optional active semantic object ID to tag painted opaque cells'},
+                'obj': {'type': 'string', 'description': 'Optional active semantic object ID'},
+                'expected_rev': {'type': 'integer', 'minimum': 0, 'description': 'Reject the batch unless the canvas is at this revision'},
                 'dry_run': {'type': 'boolean', 'default': False},
-                'preview_mode': {'type': 'string', 'enum': ['checker', 'clean'], 'default': 'checker'},
+                'preview_mode': {'type': 'string', 'enum': ['checker', 'clean', 'none'], 'default': 'checker'},
+                'preview_region': {
+                    'type': 'array', 'items': {'type': 'integer'}, 'minItems': 4, 'maxItems': 4,
+                    'description': 'Optional [x, y, w, h] 1-based crop rendered as the preview image',
+                },
                 'include_compare': {'type': 'boolean', 'default': False},
                 'include_focus': {'type': 'boolean', 'default': False},
             },
-            'required': ['canvas', 'strokes'],
+            'required': ['canvas'],
         },
     },
     {
@@ -129,14 +167,14 @@ TOOLS: list[dict[str, Any]] = [
         'name': 'pixelpad_inspect',
         'description': (
             'Text-only low-token inspection: full status + design + semantic objects (mode="status"), '
-            'specific cell IDs (mode="ids"), one object (mode="obj"), undo history (mode="history"), '
-            'or diff against another canvas (mode="diff").'
+            'specific cell IDs (mode="ids"), one object (mode="obj"), bottom-to-top layer states '
+            '(mode="layers"), undo history (mode="history"), or diff against another canvas (mode="diff").'
         ),
         'inputSchema': {
             'type': 'object',
             'properties': {
                 'canvas': {'type': 'string'},
-                'mode': {'type': 'string', 'enum': ['status', 'ids', 'obj', 'history', 'diff'], 'default': 'status'},
+                'mode': {'type': 'string', 'enum': ['status', 'ids', 'obj', 'layers', 'history', 'diff'], 'default': 'status'},
                 'ids': {'type': 'string'},
                 'obj': {'type': 'string'},
                 'against': {'type': 'string'},
@@ -174,13 +212,13 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         'name': 'pixelpad_undo',
-        'description': 'Atomically undo N edits (restoring pixels, palette, semantic objects, design, and locks) and return the updated PNG.',
+        'description': 'Atomically undo N edits (restoring pixels, layers, palette, semantic objects, design, and locks) and return the updated PNG.',
         'inputSchema': {
             'type': 'object',
             'properties': {
                 'canvas': {'type': 'string'},
                 'steps': {'type': 'integer', 'default': 1, 'minimum': 1},
-                'preview_mode': {'type': 'string', 'enum': ['checker', 'clean'], 'default': 'checker'},
+                'preview_mode': {'type': 'string', 'enum': ['checker', 'clean', 'none'], 'default': 'checker'},
             },
             'required': ['canvas'],
         },
@@ -216,7 +254,473 @@ def _image(png_bytes: bytes) -> dict[str, Any]:
     }
 
 
+def _work_root() -> Path:
+    raw = os.environ.get('PIXELPAD_MCP_ROOT')
+    root = Path(raw) if raw else Path.cwd()
+    try:
+        root = root.resolve(strict=True)
+    except OSError as error:
+        raise ValueError(f'Invalid MCP work root ({raw or root}): {error}') from error
+    core.check(root.is_dir(), f'MCP work root is not a directory: {root}')
+    return root
+
+
+def _rooted_path(raw: Any, label: str) -> Path:
+    core.check(isinstance(raw, str) and bool(raw.strip()), f'{label} must be a non-empty path string')
+    root = _work_root()
+    candidate = Path(raw)
+    resolved = candidate.resolve() if candidate.is_absolute() else (root / candidate).resolve()
+    root_key = os.path.normcase(str(root))
+    try:
+        inside = os.path.commonpath([root_key, os.path.normcase(str(resolved))]) == root_key
+    except ValueError:
+        inside = False
+    core.check(inside, f'{label} escapes the MCP work root ({root})')
+    return resolved
+
+
+def _canvas_arg(args: dict[str, Any]) -> Path:
+    return _rooted_path(args.get('canvas'), 'canvas')
+
+
+def _bool_arg(args: dict[str, Any], key: str, default: bool = False) -> bool:
+    value = args.get(key, default)
+    if value is None:
+        return default
+    core.check(isinstance(value, bool), f'{key} must be a boolean')
+    return value
+
+
+def _preview_mode(args: dict[str, Any]) -> str:
+    mode = args.get('preview_mode', 'checker')
+    if mode is None:
+        mode = 'checker'
+    core.check(mode in ('checker', 'clean', 'none'), 'preview_mode must be "checker", "clean", or "none"')
+    return mode
+
+
+def _expected_rev(args: dict[str, Any]) -> int | None:
+    if 'expected_rev' not in args or args['expected_rev'] is None:
+        return None
+    value = args['expected_rev']
+    core.check(type(value) is int and value >= 0, 'expected_rev must be a non-negative integer')
+    return value
+
+
+def _check_expected_rev(doc: dict[str, Any], expected_rev: int | None) -> None:
+    if expected_rev is None:
+        return
+    actual = doc['state']['rev']
+    core.check(actual == expected_rev, f'Stale canvas r{actual}: expected_rev={expected_rev} does not match current revision')
+
+
+def _expected_rev_kwargs(expected_rev: int | None) -> dict[str, Any]:
+    if expected_rev is None:
+        return {}
+    try:
+        if 'expected_rev' in inspect.signature(core.commit_strokes).parameters:
+            return {'expected_rev': expected_rev}
+    except (TypeError, ValueError):
+        pass
+    return {}
+
+
+def _preview_region_arg(args: dict[str, Any], doc: dict[str, Any]) -> tuple[int, int, int, int] | None:
+    raw = args.get('preview_region')
+    if raw is None:
+        return None
+    core.check(
+        isinstance(raw, list) and len(raw) == 4 and all(type(v) is int for v in raw),
+        'preview_region must be [x, y, w, h] integers',
+    )
+    region = (raw[0], raw[1], raw[2], raw[3])
+    core.check(
+        region[0] >= 1 and region[1] >= 1 and region[2] >= 1 and region[3] >= 1,
+        'preview_region requires positive x, y, w, h (1-based coordinates)',
+    )
+    core.check_bounds(doc, *region)
+    return region
+
+
+# ---------------------------------------------------------------------------
+# Optional shared live workbench (HTML/CSS/JS + Node built-in event bridge)
+# ---------------------------------------------------------------------------
+
+_WORKBENCH_DIR = Path(__file__).resolve().parent / 'pixelpad_workbench'
+_WORKBENCH_SERVER = _WORKBENCH_DIR / 'server.js'
+_WORKBENCH_QUEUE_LIMIT = 64
+
+
+class _WorkbenchState:
+    def __init__(self) -> None:
+        self.enabled = False
+        self.queue: queue.Queue[dict[str, Any]] = queue.Queue(maxsize=_WORKBENCH_QUEUE_LIMIT)
+        self.thread: threading.Thread | None = None
+        self.spawned: list[Any] = []
+        self.next_spawn_at = 0.0
+
+
+_WORKBENCH = _WorkbenchState()
+
+
+def _workbench_flag_disabled(name: str) -> bool:
+    raw = os.environ.get(name)
+    value = '1' if raw is None else raw
+    return value.strip().lower() in ('0', 'false', 'off', 'no')
+
+
+def _workbench_state_dir() -> Path:
+    raw = os.environ.get('PIXELPAD_WORKBENCH_STATE_DIR', '').strip()
+    if raw:
+        return Path(raw).expanduser().resolve()
+    return (Path(tempfile.gettempdir()) / 'pixelpad-workbench').resolve()
+
+
+def _workbench_key(path: Path) -> str:
+    normalized = os.path.normcase(str(path.resolve()))
+    return hashlib.sha256(normalized.encode('utf-8')).hexdigest()[:24]
+
+
+def _workbench_node() -> str | None:
+    override = os.environ.get('PIXELPAD_WORKBENCH_NODE')
+    if override is not None:
+        candidate = override.strip()
+        if not candidate:
+            return None
+        path = Path(candidate)
+        if path.is_file():
+            return str(path)
+        found = shutil.which(candidate)
+        return found
+    found = shutil.which('node')
+    if found:
+        return found
+    if os.name == 'nt':
+        for base in (os.environ.get('ProgramFiles', r'C:\Program Files'),
+                     os.environ.get('ProgramFiles(x86)', r'C:\Program Files (x86)')):
+            candidate = Path(base) / 'nodejs' / 'node.exe'
+            if candidate.is_file():
+                return str(candidate)
+    return None
+
+
+def _workbench_read_registry(root: Path) -> dict[str, Any] | None:
+    try:
+        path = _workbench_state_dir() / f'{_workbench_key(root)}.json'
+        data = json.loads(path.read_text(encoding='utf-8'))
+    except Exception:
+        return None
+    if not isinstance(data, dict):
+        return None
+    port = data.get('port')
+    publish_token = data.get('publish_token')
+    view_token = data.get('view_token')
+    if type(port) is not int or not (1 <= port <= 65535):
+        return None
+    if not (isinstance(publish_token, str) and publish_token and isinstance(view_token, str) and view_token):
+        return None
+    return data
+
+
+def _workbench_health(reg: dict[str, Any]) -> bool:
+    try:
+        conn = http.client.HTTPConnection('127.0.0.1', int(reg['port']), timeout=0.5)
+        try:
+            conn.request('GET', f"/health?token={reg['publish_token']}")
+            resp = conn.getresponse()
+            resp.read()
+            return resp.status == 200
+        finally:
+            conn.close()
+    except Exception:
+        return False
+
+
+def _workbench_spawn(root: Path) -> None:
+    node = _workbench_node()
+    if not node or not _WORKBENCH_SERVER.is_file():
+        return
+    try:
+        state_dir = _workbench_state_dir()
+        state_dir.mkdir(parents=True, exist_ok=True)
+        cmd = [
+            node,
+            str(_WORKBENCH_SERVER),
+            '--state-dir', str(state_dir),
+            '--key', _workbench_key(root),
+            '--assets-dir', str(_WORKBENCH_DIR),
+        ]
+        kwargs: dict[str, Any] = {
+            'cwd': str(_WORKBENCH_DIR),
+            'env': os.environ.copy(),
+            'stdin': subprocess.DEVNULL,
+            'stdout': subprocess.DEVNULL,
+            'stderr': subprocess.DEVNULL,
+            'close_fds': True,
+        }
+        if os.name == 'nt':
+            kwargs['creationflags'] = (
+                getattr(subprocess, 'DETACHED_PROCESS', 0x8)
+                | getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0x200)
+            )
+        else:
+            kwargs['start_new_session'] = True
+        _WORKBENCH.spawned.append(subprocess.Popen(cmd, **kwargs))
+    except Exception:
+        pass
+
+
+def _workbench_reap(wb: _WorkbenchState) -> None:
+    if wb.spawned:
+        try:
+            wb.spawned = [proc for proc in wb.spawned if proc.poll() is None]
+        except Exception:
+            pass
+
+
+def _workbench_ensure_bridge(wb: _WorkbenchState, root: Path) -> dict[str, Any] | None:
+    reg = _workbench_read_registry(root)
+    if reg and _workbench_health(reg):
+        return reg
+    if not _workbench_node():
+        return None
+    now = time.monotonic()
+    if now >= wb.next_spawn_at:
+        wb.next_spawn_at = now + 2.0
+        _workbench_spawn(root)
+    deadline = time.monotonic() + 1.0
+    while time.monotonic() < deadline:
+        reg = _workbench_read_registry(root)
+        if reg and _workbench_health(reg):
+            return reg
+        time.sleep(0.03)
+    return None
+
+
+def _workbench_open_lease(reg: dict[str, Any]) -> socket.socket | None:
+    try:
+        port = int(reg['port'])
+        token = reg['publish_token']
+        sock = socket.create_connection(('127.0.0.1', port), timeout=0.8)
+        sock.settimeout(0.8)
+        request = (
+            f'GET /lease?token={token} HTTP/1.1\r\n'
+            f'Host: 127.0.0.1:{port}\r\n'
+            'Connection: keep-alive\r\n\r\n'
+        ).encode('ascii')
+        sock.sendall(request)
+        buffer = b''
+        while b'\r\n\r\n' not in buffer and len(buffer) < 16384:
+            chunk = sock.recv(1024)
+            if not chunk:
+                sock.close()
+                return None
+            buffer += chunk
+        status_line = buffer.split(b'\r\n', 1)[0]
+        if b' 200 ' not in status_line:
+            sock.close()
+            return None
+        sock.settimeout(0.0)
+        return sock
+    except Exception:
+        return None
+
+
+def _workbench_lease_alive(sock: socket.socket | None) -> bool:
+    if sock is None:
+        return False
+    try:
+        readable, _, _ = select.select([sock], [], [], 0)
+        if not readable:
+            return True
+        return bool(sock.recv(4096))
+    except (BlockingIOError, InterruptedError):
+        return True
+    except Exception:
+        return False
+
+
+def _workbench_post(reg: dict[str, Any], event: dict[str, Any]) -> bool:
+    conn = None
+    try:
+        conn = http.client.HTTPConnection('127.0.0.1', int(reg['port']), timeout=0.8)
+        body = json.dumps(event, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+        conn.request(
+            'POST',
+            f"/event?token={reg['publish_token']}",
+            body=body,
+            headers={'Content-Type': 'application/json', 'Content-Length': str(len(body))},
+        )
+        resp = conn.getresponse()
+        data = resp.read()
+        return resp.status == 200 and b'"ok":true' in data.replace(b' ', b'')
+    except Exception:
+        return False
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+def _workbench_snapshot(doc: dict[str, Any]) -> dict[str, Any]:
+    width = int(doc['width'])
+    height = int(doc['height'])
+    composite = getattr(core, 'composite_grid', None)
+    grid_rows = composite(doc) if callable(composite) else doc['grid']
+    return {
+        'width': width,
+        'height': height,
+        'palette': [str(value) for value in doc['palette']],
+        'grid': [int(value) for row in grid_rows for value in row],
+        'rev': int(doc['state']['rev']),
+    }
+
+
+def _workbench_worker(wb: _WorkbenchState) -> None:
+    lease_sock: socket.socket | None = None
+    reg: dict[str, Any] | None = None
+    pending: dict[str, Any] | None = None
+    attempts = 0
+    while True:
+        try:
+            _workbench_reap(wb)
+            root = _work_root()
+            if lease_sock is not None and not _workbench_lease_alive(lease_sock):
+                try:
+                    lease_sock.close()
+                except Exception:
+                    pass
+                lease_sock = None
+                reg = None
+            if reg is None or lease_sock is None:
+                if lease_sock is not None:
+                    try:
+                        lease_sock.close()
+                    except Exception:
+                        pass
+                    lease_sock = None
+                reg = _workbench_ensure_bridge(wb, root)
+                if reg is not None:
+                    lease_sock = _workbench_open_lease(reg)
+                    if lease_sock is None:
+                        reg = None
+                if reg is None:
+                    if pending is None:
+                        try:
+                            pending = wb.queue.get_nowait()
+                        except queue.Empty:
+                            pass
+                    if pending is not None:
+                        attempts += 1
+                        if attempts >= 2:
+                            pending = None
+                            attempts = 0
+                    time.sleep(0.25)
+                    continue
+            if pending is None:
+                try:
+                    pending = wb.queue.get(timeout=0.2)
+                except queue.Empty:
+                    continue
+            doc = pending.get('doc')
+            try:
+                snapshot = _workbench_snapshot(doc)
+            except Exception:
+                pending = None
+                attempts = 0
+                continue
+            event = {'kind': pending.get('kind', 'update'), 'key': pending.get('key'), 'snapshot': snapshot}
+            if _workbench_post(reg, event):
+                pending = None
+                attempts = 0
+            else:
+                attempts += 1
+                try:
+                    lease_sock.close()
+                except Exception:
+                    pass
+                lease_sock = None
+                reg = None
+                if attempts >= 2:
+                    pending = None
+                    attempts = 0
+                time.sleep(0.1)
+        except Exception:
+            try:
+                if lease_sock is not None:
+                    lease_sock.close()
+            except Exception:
+                pass
+            lease_sock = None
+            reg = None
+            time.sleep(0.25)
+
+
+def _workbench_start() -> None:
+    try:
+        if _workbench_flag_disabled('PIXELPAD_WORKBENCH'):
+            _WORKBENCH.enabled = False
+            return
+        wb = _WORKBENCH
+        wb.enabled = True
+        if wb.thread is not None:
+            return
+        wb.thread = threading.Thread(target=_workbench_worker, args=(wb,), name='pixelpad-workbench', daemon=True)
+        wb.thread.start()
+    except Exception:
+        _WORKBENCH.enabled = False
+
+
+def _workbench_emit(kind: str, canvas_path: Path, doc: dict[str, Any] | None) -> None:
+    wb = _WORKBENCH
+    try:
+        if not wb.enabled or wb.thread is None or doc is None:
+            return
+        item = {'kind': kind, 'key': _workbench_key(canvas_path), 'doc': doc}
+        try:
+            wb.queue.put_nowait(item)
+        except queue.Full:
+            try:
+                wb.queue.get_nowait()
+            except queue.Empty:
+                pass
+            try:
+                wb.queue.put_nowait(item)
+            except queue.Full:
+                pass
+    except Exception:
+        pass
+
+
+def _append_preview(
+    content: list[dict[str, Any]],
+    doc: dict[str, Any],
+    previews: dict[str, Any],
+    preview_mode: str,
+    preview_region: tuple[int, int, int, int] | None,
+) -> None:
+    if preview_mode == 'none':
+        return
+    mode = 'clean' if preview_mode == 'clean' else 'checker'
+    if preview_region is not None:
+        try:
+            img = render.render_image(doc, mode=mode, region=preview_region)
+            content.append(_image(render.image_to_png_bytes(img)))
+        except Exception as error:
+            content.append(_text(f'[preview failed: {error}]'))
+        return
+    files = previews.get('files', {})
+    if files.get(mode) and Path(files[mode]).is_file():
+        content.append(_image(Path(files[mode]).read_bytes()))
+    elif previews.get('error'):
+        content.append(_text(f"[preview failed, stale cleared: {previews['error']}]"))
+
+
 def _render_block(doc: dict[str, Any], preview_mode: str = 'checker') -> tuple[dict[str, Any] | None, str | None]:
+    if preview_mode == 'none':
+        return None, None
     try:
         scale = render.smart_work_scale(doc['width'], doc['height'])
         mode = 'clean' if preview_mode == 'clean' else 'checker'
@@ -234,6 +738,9 @@ def _compact_status_text(doc: dict[str, Any], undo_depth: int) -> str:
         f"opaque={st['opaque_cells']}/{st['total_cells']} (unassigned={st['unassigned_cells']}) | "
         f"used_colors={st['used_colors']}"
     ]
+    layers = ops.layers_text(doc) if ops.core_supports_layers() else None
+    if layers is not None:
+        lines.append(f'Layers(bottom->top): {layers}')
     d = st['design']
     if d.get('goal'):
         lines.append(f"Goal: {d['goal']}")
@@ -256,8 +763,9 @@ def _compact_status_text(doc: dict[str, Any], undo_depth: int) -> str:
 
 def _handle_open(args: dict[str, Any]) -> dict[str, Any]:
     action = args.get('action', 'open')
-    canvas_path = Path(args['canvas'])
-    preview_mode = args.get('preview_mode', 'checker')
+    core.check(action in ('open', 'create', 'branch'), f'Unknown open action: {action!r}')
+    canvas_path = _canvas_arg(args)
+    preview_mode = _preview_mode(args)
 
     if action == 'create':
         doc = core.create_canvas(
@@ -267,16 +775,16 @@ def _handle_open(args: dict[str, Any]) -> dict[str, Any]:
             stage=args.get('stage', 'foundation'),
         )
         core.save_canvas(canvas_path, doc, create=True)
+        _workbench_emit('create', canvas_path, doc)
         prev = render.refresh_work_previews(canvas_path, doc, enabled=True)
         summary = f"Created {canvas_path}\n{_compact_status_text(doc, 0)}"
         target = doc
     elif action == 'branch':
-        dest_raw = args.get('destination')
-        core.check(bool(dest_raw), 'destination is required for action="branch"')
-        dest_path = Path(dest_raw)
+        dest_path = _rooted_path(args.get('destination'), 'destination')
         src = core.load_canvas(canvas_path)
         copy_doc = core.clone_canvas(src, lock_shape=args.get('lock_shape'), stage=args.get('stage'))
         core.save_canvas(dest_path, copy_doc, create=True)
+        _workbench_emit('create', dest_path, copy_doc)
         prev = render.refresh_work_previews(dest_path, copy_doc, enabled=True)
         summary = f"Branched {canvas_path} -> {dest_path}\n{_compact_status_text(copy_doc, 0)}"
         target = copy_doc
@@ -296,20 +804,56 @@ def _handle_open(args: dict[str, Any]) -> dict[str, Any]:
 
 
 def _handle_paint(args: dict[str, Any]) -> dict[str, Any]:
-    canvas_path = Path(args['canvas'])
-    raw_strokes = args.get('strokes')
-    core.check(isinstance(raw_strokes, list) and len(raw_strokes) > 0, 'strokes must be a non-empty list of strings')
-    parsed = [core.parse_stroke_line(str(line)) for line in raw_strokes]
-    dry_run = bool(args.get('dry_run', False))
-    preview_mode = args.get('preview_mode', 'checker')
-
-    res, before, after = core.commit_strokes(
-        canvas_path,
-        parsed,
-        default_obj=args.get('obj'),
-        dry_run=dry_run,
-        summary=f"mcp_paint({sum(1 for s in parsed if s)} ops)",
+    canvas_path = _canvas_arg(args)
+    has_ops = args.get('ops') is not None
+    has_strokes = args.get('strokes') is not None
+    core.check(
+        has_ops != has_strokes,
+        'Provide exactly one of ops (structured JSON) or strokes (legacy strings), not both',
     )
+    default_obj = args.get('obj')
+    if default_obj is not None:
+        core.check(isinstance(default_obj, str) and bool(default_obj.strip()), 'obj must be a non-empty string')
+    dry_run = _bool_arg(args, 'dry_run', False)
+    preview_mode = _preview_mode(args)
+    include_compare = _bool_arg(args, 'include_compare', False)
+    include_focus = _bool_arg(args, 'include_focus', False)
+    core.check(
+        not (preview_mode == 'none' and (include_compare or include_focus)),
+        'preview_mode="none" conflicts with include_compare/include_focus',
+    )
+    expected_rev = _expected_rev(args)
+    doc = core.load_canvas(canvas_path)
+    _check_expected_rev(doc, expected_rev)
+    preview_region = _preview_region_arg(args, doc)
+    core.check(
+        not (preview_mode == 'none' and preview_region is not None),
+        'preview_mode="none" conflicts with preview_region',
+    )
+
+    if has_ops:
+        core.check(
+            ops.core_supports_layers(),
+            'Structured ops require the layered pixelpad_core (layer stroke commands and layer_summaries); not available',
+        )
+        tokens = ops.lower_ops(args['ops'], doc=doc)
+        source = 'ops'
+    else:
+        raw_strokes = args.get('strokes')
+        core.check(
+            isinstance(raw_strokes, list) and bool(raw_strokes) and all(isinstance(line, str) for line in raw_strokes),
+            'strokes must be a non-empty list of strings',
+        )
+        tokens = [core.parse_stroke_line(line) for line in raw_strokes]
+        source = 'strokes'
+
+    commit_kwargs: dict[str, Any] = {
+        'default_obj': default_obj,
+        'dry_run': dry_run,
+        'summary': f"mcp_paint({sum(1 for s in tokens if s)} {source})",
+    }
+    commit_kwargs.update(_expected_rev_kwargs(expected_rev))
+    res, before, after = core.commit_strokes(canvas_path, tokens, **commit_kwargs)
 
     if dry_run:
         return {
@@ -322,6 +866,7 @@ def _handle_paint(args: dict[str, Any]) -> dict[str, Any]:
     if not res['committed']:
         return {'content': [_text(f"No changes; revision unchanged (r{res['rev']}).")], 'isError': False}
 
+    _workbench_emit('update', canvas_path, after)
     previews = render.refresh_work_previews(canvas_path, after, previous_doc=before, diff=res, enabled=True)
     bbox = res['bbox']
     btxt = f"({bbox[0]},{bbox[1]}) {bbox[2]}x{bbox[3]}" if bbox else 'none'
@@ -331,25 +876,23 @@ def _handle_paint(args: dict[str, Any]) -> dict[str, Any]:
         f"owner={res['owner_changed']} | palette={res['palette_changed']} | area={btxt} | "
         f"objs={objs} | undo={res['undo_depth']}"
     )
+    layers = ops.layers_text(after) if ops.core_supports_layers() else None
+    if layers is not None:
+        summary += f' | layers={layers}'
     content: list[dict[str, Any]] = [_text(summary)]
 
+    _append_preview(content, after, previews, preview_mode, preview_region)
     files = previews['files']
-    primary_key = 'clean' if preview_mode == 'clean' else 'checker'
-    if files.get(primary_key) and Path(files[primary_key]).is_file():
-        content.append(_image(Path(files[primary_key]).read_bytes()))
-    elif previews['error']:
-        content.append(_text(f"[preview failed, stale cleared: {previews['error']}]"))
-
-    if args.get('include_compare') and files.get('compare') and Path(files['compare']).is_file():
+    if preview_mode != 'none' and include_compare and files.get('compare') and Path(files['compare']).is_file():
         content.append(_image(Path(files['compare']).read_bytes()))
-    if args.get('include_focus') and files.get('focus') and Path(files['focus']).is_file():
+    if preview_mode != 'none' and include_focus and files.get('focus') and Path(files['focus']).is_file():
         content.append(_image(Path(files['focus']).read_bytes()))
 
     return {'content': content, 'isError': False}
 
 
 def _handle_meta(args: dict[str, Any]) -> dict[str, Any]:
-    canvas_path = Path(args['canvas'])
+    canvas_path = _canvas_arg(args)
     design_patch = args.get('design')
     obj_op = args.get('obj_op')
     core.check(design_patch is not None or obj_op is not None, 'Provide design and/or obj_op')
@@ -397,6 +940,7 @@ def _handle_meta(args: dict[str, Any]) -> dict[str, Any]:
         content.append(_text(f"No changes; revision unchanged (r{res['rev']})."))
         return {'content': content, 'isError': False}
 
+    _workbench_emit('update', canvas_path, after)
     previews = render.refresh_work_previews(canvas_path, after, previous_doc=before, diff=res, enabled=True)
     content.append(_text(f"Updated r{res['rev']} (visual={res['visual_changed']}, owner={res['owner_changed']})\n{_compact_status_text(after, res['undo_depth'])}"))
     if res['visual_changed'] > 0 and previews['files'].get('checker'):
@@ -405,7 +949,7 @@ def _handle_meta(args: dict[str, Any]) -> dict[str, Any]:
 
 
 def _handle_inspect(args: dict[str, Any]) -> dict[str, Any]:
-    canvas_path = Path(args['canvas'])
+    canvas_path = _canvas_arg(args)
     doc = core.load_canvas(canvas_path)
     mode = args.get('mode', 'status')
 
@@ -413,6 +957,11 @@ def _handle_inspect(args: dict[str, Any]) -> dict[str, Any]:
         hist = core.load_history(canvas_path, doc['state']['rev'])
         st = core.canvas_status(doc, undo_depth=len(hist))
         return {'content': [_text(json.dumps(st, ensure_ascii=False, indent=2))], 'isError': False}
+
+    if mode == 'layers':
+        layers = ops.layers_text(doc)
+        core.check(layers is not None, 'Current pixelpad_core does not provide layer_summaries')
+        return {'content': [_text(f"r{doc['state']['rev']} | layers(bottom->top): {layers}")], 'isError': False}
 
     if mode == 'ids':
         ids = args.get('ids')
@@ -439,9 +988,8 @@ def _handle_inspect(args: dict[str, Any]) -> dict[str, Any]:
         return {'content': [_text('\n'.join(lines))], 'isError': False}
 
     if mode == 'diff':
-        against = args.get('against')
-        core.check(bool(against), 'against is required for mode="diff"')
-        other = core.load_canvas(Path(against))
+        against_path = _rooted_path(args.get('against'), 'against')
+        other = core.load_canvas(against_path)
         diff = core.compute_diff(other, doc)
         return {'content': [_text(json.dumps(diff, ensure_ascii=False, indent=2))], 'isError': False}
 
@@ -449,14 +997,15 @@ def _handle_inspect(args: dict[str, Any]) -> dict[str, Any]:
 
 
 def _handle_view(args: dict[str, Any]) -> dict[str, Any]:
-    canvas_path = Path(args['canvas'])
+    canvas_path = _canvas_arg(args)
     doc = core.load_canvas(canvas_path)
     mode = args.get('mode', 'checker')
 
     if mode == 'compare':
-        if args.get('against'):
-            prev_doc = core.load_canvas(Path(args['against']))
-            labels = (Path(args['against']).stem, canvas_path.stem)
+        against_path = _rooted_path(args.get('against'), 'against') if args.get('against') else None
+        if against_path is not None:
+            prev_doc = core.load_canvas(against_path)
+            labels = (against_path.stem, canvas_path.stem)
         else:
             prev_doc = core.previous_snapshot_doc(canvas_path, doc)
             labels = (f"Prev (r{prev_doc['state']['rev']})", f"Current (r{doc['state']['rev']})")
@@ -489,10 +1038,12 @@ def _handle_view(args: dict[str, Any]) -> dict[str, Any]:
 
 
 def _handle_undo(args: dict[str, Any]) -> dict[str, Any]:
-    canvas_path = Path(args['canvas'])
-    steps = int(args.get('steps', 1))
-    preview_mode = args.get('preview_mode', 'checker')
+    canvas_path = _canvas_arg(args)
+    steps = args.get('steps', 1)
+    core.check(type(steps) is int and steps >= 1, 'steps must be a positive integer')
+    preview_mode = _preview_mode(args)
     res, before, after = core.undo_canvas(canvas_path, steps=steps)
+    _workbench_emit('update', canvas_path, after)
     previews = render.refresh_work_previews(canvas_path, after, previous_doc=before, diff=res, enabled=True)
 
     summary = (
@@ -500,18 +1051,21 @@ def _handle_undo(args: dict[str, Any]) -> dict[str, Any]:
         f"owner={res['owner_changed']} | undo={res['undo_depth']}"
     )
     content: list[dict[str, Any]] = [_text(summary)]
-    key = 'clean' if preview_mode == 'clean' else 'checker'
-    if previews['files'].get(key) and Path(previews['files'][key]).is_file():
-        content.append(_image(Path(previews['files'][key]).read_bytes()))
-    elif previews['error']:
-        content.append(_text(f"[preview failed, stale cleared: {previews['error']}]"))
+    if preview_mode != 'none':
+        key = 'clean' if preview_mode == 'clean' else 'checker'
+        if previews['files'].get(key) and Path(previews['files'][key]).is_file():
+            content.append(_image(Path(previews['files'][key]).read_bytes()))
+        elif previews['error']:
+            content.append(_text(f"[preview failed, stale cleared: {previews['error']}]"))
     return {'content': content, 'isError': False}
 
 
 def _handle_export(args: dict[str, Any]) -> dict[str, Any]:
-    canvas_path = Path(args['canvas'])
+    canvas_path = _canvas_arg(args)
     doc = core.load_canvas(canvas_path)
-    eff_scale = int(args['scale']) if args.get('scale') is not None else render.smart_export_scale(doc['width'], doc['height'])
+    if args.get('scale') is not None:
+        core.check(type(args['scale']) is int, 'scale must be an integer')
+    eff_scale = args['scale'] if args.get('scale') is not None else render.smart_export_scale(doc['width'], doc['height'])
     core.check(eff_scale > 1, 'Export scale must be > 1')
     bg = args.get('bg')
 
@@ -612,6 +1166,7 @@ def run_stdio_server() -> None:
         sys.stdin.reconfigure(encoding='utf-8')
     if hasattr(sys.stdout, 'reconfigure'):
         sys.stdout.reconfigure(encoding='utf-8')
+    _workbench_start()
 
     while True:
         raw_line = sys.stdin.readline()

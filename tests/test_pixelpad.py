@@ -357,10 +357,15 @@ class TestPixelPadV2(unittest.TestCase):
         shutil.copytree(SKILL_DIR, copied_skill)
         mcp_script = copied_skill / 'scripts' / 'pixelpad_mcp.py'
         canvas = self.tmp / 'mcp_canvas.json'
+        proc_env = os.environ.copy()
+        proc_env['PIXELPAD_WORKBENCH'] = '0'
+        proc_env.pop('PIXELPAD_MCP_ROOT', None)
+        proc_env.pop('PIXELPAD_WORKBENCH_STATE_DIR', None)
 
         proc = subprocess.Popen(
             [sys.executable, '-X', 'utf8', str(mcp_script)],
             cwd=str(self.tmp),
+            env=proc_env,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,

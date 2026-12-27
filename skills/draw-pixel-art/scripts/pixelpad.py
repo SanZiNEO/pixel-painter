@@ -1,7 +1,7 @@
-"""PixelPad v2 unified CLI for semantic pixel-art canvases (format: pixelpad/2).
+"""PixelPad CLI for semantic pixel-art canvases (pixelpad/2 flat or pixelpad/3 layered).
 
 Commands:
-  create   Create a new pixelpad/2 canvas
+  create   Create a new pixelpad/2 (simple) or pixelpad/3 (--layers) canvas
   paint    Apply one or more atomic strokes (--do / --file / stdin -)
   obj      Manage semantic objects (set, rename, delete, lock, unlock, move, list, info)
   design   Inspect or update persistent design memory (goal, stage, must-keep, relations, todo)
@@ -86,6 +86,19 @@ def _format_status(st: dict[str, Any]) -> str:
         f"opaque={st['opaque_cells']}/{st['total_cells']} (unassigned={st['unassigned_cells']}) | "
         f"used_colors={st['used_colors']}"
     ]
+    layers = st.get('layers') or []
+    if layers:
+        lines.append(f"Active layer: {st.get('active_layer', layers[-1]['id'])}")
+        lines.append('Layers (bottom -> top):')
+        for layer in layers:
+            flags = [] if layer.get('visible', True) else ['hidden']
+            if layer.get('locked', False):
+                flags.append('LOCKED')
+            flag_txt = (' [' + ', '.join(flags) + ']') if flags else ''
+            lines.append(
+                f"  [{layer.get('index', 0)}] {layer['id']} ({layer.get('name', layer['id'])})"
+                f"{flag_txt} px={layer.get('pixel_count', 0)}"
+            )
     design = st['design']
     if design.get('goal'):
         lines.append(f"Goal: {design['goal']}")
@@ -136,12 +149,14 @@ def build_parser() -> argparse.ArgumentParser:
         return p
 
     # create
-    p_create = add_common(subparsers.add_parser('create', help='Create a new pixelpad/2 canvas'), preview=True)
+    p_create = add_common(subparsers.add_parser('create', help='Create a new pixelpad/2 (simple) or pixelpad/3 (--layers) canvas'), preview=True)
     p_create.add_argument('canvas', type=Path)
     p_create.add_argument('--size', default='16x16', help='WIDTHxHEIGHT (1..128, e.g. 16x16, 64x64, 32x24)')
     p_create.add_argument('--palette', help='"1=#C13436;2=#FBB244"')
     p_create.add_argument('--goal', default='', help='Concise drawing goal stored in design memory')
     p_create.add_argument('--stage', default='foundation', choices=core.VALID_STAGES)
+    p_create.add_argument('--layers', '--layered', dest='layers', action='store_true',
+                          help='Create a pixelpad/3 canvas with explicit layers (default: simple single layer)')
 
     # paint
     p_paint = add_common(subparsers.add_parser('paint', help='Apply one or more atomic strokes'), preview=True)
@@ -149,6 +164,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_paint.add_argument('--do', dest='inline', nargs='+', help='Inline stroke commands, e.g. --do "row 5 3 1 2*4" "fill 84~85 3"')
     p_paint.add_argument('--file', dest='stroke_file', help='UTF-8 stroke file, or - for stdin')
     p_paint.add_argument('--obj', dest='default_obj', help='Active semantic object ID to tag painted opaque cells')
+    p_paint.add_argument('--layer', dest='default_layer', help='Initial active layer ID (layer <id> lines can switch later)')
+    p_paint.add_argument('--expected-rev', dest='expected_rev', type=int, default=None,
+                         help='Reject the edit if the canvas is no longer at this revision')
     p_paint.add_argument('--dry-run', action='store_true')
 
     # obj
@@ -238,6 +256,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_undo = add_common(subparsers.add_parser('undo', help='Atomically undo N edits'), preview=True)
     p_undo.add_argument('canvas', type=Path)
     p_undo.add_argument('steps', type=int, nargs='?', default=1)
+    p_undo.add_argument('--expected-rev', dest='expected_rev', type=int, default=None,
+                        help='Reject the undo if the canvas is no longer at this revision')
 
     # branch
     p_br = add_common(subparsers.add_parser('branch', help='Create an independent clean copy'), preview=True)
@@ -279,7 +299,7 @@ def main(argv: list[str] | None = None) -> None:
     as_json = bool(getattr(args, 'as_json', False))
 
     if args.command == 'create':
-        doc = core.create_canvas(args.size, args.palette, goal=args.goal, stage=args.stage)
+        doc = core.create_canvas(args.size, args.palette, goal=args.goal, stage=args.stage, layered=args.layers)
         core.save_canvas(args.canvas, doc, create=True)
         previews = render.refresh_work_previews(args.canvas, doc, enabled=_auto_preview_enabled(args))
         payload = {
@@ -288,6 +308,8 @@ def main(argv: list[str] | None = None) -> None:
             'height': doc['height'],
             'rev': doc['state']['rev'],
             'stage': doc['design']['stage'],
+            'format': doc['format'],
+            'layers': core.layer_summaries(doc),
             'previews': previews['files'],
             'preview_error': previews['error'],
         }
@@ -315,6 +337,8 @@ def main(argv: list[str] | None = None) -> None:
             stroke_lines,
             default_obj=args.default_obj,
             dry_run=args.dry_run,
+            expected_rev=args.expected_rev,
+            default_layer=args.default_layer,
         )
         previews = {'files': {}, 'error': None}
         if res['committed']:
@@ -430,7 +454,8 @@ def main(argv: list[str] | None = None) -> None:
             else:
                 for r in rows:
                     otxt = f" obj={r['obj']}" if r['obj'] else ''
-                    print(f"{r['id']}: x={r['x']} y={r['y']} index={r['index']} {r['color']}{otxt}")
+                    ltxt = f" layer={r['layer']}" if r.get('layer') else ''
+                    print(f"{r['id']}: x={r['x']} y={r['y']} index={r['index']} {r['color']}{otxt}{ltxt}")
             return
         if args.obj:
             stats = core.derive_object_stats(doc)
@@ -461,7 +486,8 @@ def main(argv: list[str] | None = None) -> None:
                 print(
                     f"Diff {args.diff.name} -> {args.canvas.name}: visual={diff['visual_changed']} | "
                     f"index={diff['index_changed']} | shape={diff['shape_changed']} | "
-                    f"owner={diff['owner_changed']} | palette={diff['palette_changed']} | area={btxt}"
+                    f"owner={diff['owner_changed']} | layers={diff.get('layers_changed', False)} | "
+                    f"palette={diff['palette_changed']} | area={btxt}"
                 )
             return
 
@@ -507,7 +533,7 @@ def main(argv: list[str] | None = None) -> None:
         return
 
     if args.command == 'undo':
-        res, before, after = core.undo_canvas(args.canvas, steps=args.steps)
+        res, before, after = core.undo_canvas(args.canvas, steps=args.steps, expected_rev=args.expected_rev)
         previews = render.refresh_work_previews(
             args.canvas, after, previous_doc=before, diff=res, enabled=_auto_preview_enabled(args)
         )

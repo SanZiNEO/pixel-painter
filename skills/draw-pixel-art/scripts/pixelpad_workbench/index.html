@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PixelPad 实时工作台</title>
+  <link rel="stylesheet" href="/workbench.css">
+</head>
+<body data-count="0">
+  <header class="topbar">
+    <div class="brand">
+      <h1>PixelPad 实时工作台</h1>
+      <p class="subtitle">本次 MCP 服务周期 · 只读实时预览</p>
+    </div>
+    <div class="controls" aria-label="显示设置">
+      <div class="seg" role="group" aria-label="背景">
+        <button type="button" data-bg="checker" class="active" aria-pressed="true">棋盘格</button>
+        <button type="button" data-bg="light" aria-pressed="false">浅底</button>
+        <button type="button" data-bg="dark" aria-pressed="false">深底</button>
+      </div>
+      <div class="seg" role="group" aria-label="缩放">
+        <button type="button" data-zoom="fit" class="active" aria-pressed="true">适配</button>
+        <button type="button" data-zoom="actual" aria-pressed="false">1:1</button>
+      </div>
+    </div>
+    <div class="status" aria-live="polite">
+      <span class="dot" id="conn-dot" data-state="connecting"></span>
+      <span id="conn-text">连接中…</span>
+    </div>
+  </header>
+
+  <main>
+    <div class="empty" id="empty">等待本次服务周期创建画板…</div>
+    <section class="cards" id="cards" aria-live="polite"></section>
+  </main>
+
+  <footer class="foot">画面只在本机浏览器中展示，不会注入模型会话。</footer>
+
+  <script src="/workbench.js"></script>
+</body>
+</html>

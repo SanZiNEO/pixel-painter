@@ -108,9 +108,12 @@ def _render_numbered_image(
     region: tuple[int, int, int, int],
     colors: list[tuple[int, int, int, int]],
     background: tuple[int, int, int] | None,
+    grid: list[list[int]] | None = None,
 ):
     from PIL import Image, ImageDraw, ImageFont
 
+    if grid is None:
+        grid = core.composite_grid(doc)
     left, top, width, height = region
     digits = len(str(doc['width'] * doc['height']))
     cell_size = 40 if digits <= 4 else 48
@@ -121,7 +124,7 @@ def _render_numbered_image(
     for row in range(height):
         for column in range(width):
             src_r, src_c = top - 1 + row, left - 1 + column
-            idx = doc['grid'][src_r][src_c]
+            idx = grid[src_r][src_c]
             blank = CHECKER_LIGHT if (src_r + src_c) % 2 == 0 else CHECKER_DARK
             rgb = colors[idx][:3] if idx else (background or blank)
             ink = ink_for(rgb)
@@ -141,6 +144,7 @@ def _render_checker_image(
     scale: int,
     *,
     inner_mode: str = 'checker',
+    grid: list[list[int]] | None = None,
 ):
     """Gray/white checkerboard strictly behind transparent (index 0) cells.
 
@@ -148,11 +152,13 @@ def _render_checker_image(
     """
     from PIL import Image, ImageOps
 
+    if grid is None:
+        grid = core.composite_grid(doc)
     left, top, width, height = region
     rgb_pixels: list[tuple[int, int, int]] = []
     for r in range(height):
         src_r = top - 1 + r
-        g_row = doc['grid'][src_r]
+        g_row = grid[src_r]
         for c in range(width):
             src_c = left - 1 + c
             idx = g_row[src_c]
@@ -171,7 +177,7 @@ def _render_checker_image(
         pos = 0
         for r in range(height):
             src_r = top - 1 + r
-            g_row = doc['grid'][src_r]
+            g_row = grid[src_r]
             for c in range(width):
                 src_c = left - 1 + c
                 if g_row[src_c] == 0:
@@ -221,8 +227,8 @@ def _render_semantic_image(doc: dict[str, Any], region: tuple[int, int, int, int
         id_color[oid] = col
 
     unassigned_color = (150, 156, 165)
-    owners = doc['owners']
-    grid = doc['grid']
+    grid = core.composite_grid(doc)
+    owners = core.composite_owners(doc)
     pixels: list[tuple[int, int, int]] = []
     for r in range(height):
         src_r = top - 1 + r
@@ -301,6 +307,7 @@ def render_image(
 
     colors = _palette_rgba(doc)
     bg_rgb = core.parse_rgb(background) if background else None
+    grid = core.composite_grid(doc)
 
     if mode == 'numbered':
         core.check(scale is None or scale == 1, 'Numbered cells are sized automatically; omit --scale')
@@ -310,7 +317,7 @@ def render_image(
                 f'Numbered region has {width * height} cells (>{LARGE_NUMBERED_CELL_LIMIT}). '
                 'Pass --obj <id> or --region X Y W H for a focused crop, or --full for the entire canvas.'
             )
-        return _render_numbered_image(doc, region, colors, bg_rgb)
+        return _render_numbered_image(doc, region, colors, bg_rgb, grid=grid)
 
     if mode == 'semantic':
         core.check(tile == 1, '--tile cannot be combined with semantic mode')
@@ -350,13 +357,13 @@ def render_image(
     )
 
     if mode == 'checker':
-        image = _render_checker_image(doc, region, colors, eff_scale, inner_mode='checker')
+        image = _render_checker_image(doc, region, colors, eff_scale, inner_mode='checker', grid=grid)
     else:
         image = Image.new('RGBA', (width, height))
         use_colors = [(0, 0, 0, rgba[3]) for rgba in colors] if mode == 'silhouette' else colors
         image.putdata([
             use_colors[index]
-            for row in doc['grid'][top - 1:top - 1 + height]
+            for row in grid[top - 1:top - 1 + height]
             for index in row[left - 1:left - 1 + width]
         ])
         if mode == 'gray':
@@ -416,11 +423,12 @@ def render_compare_image(
         w, h = after['width'], after['height']
         changed_set = set(diff_info['changed_ids'])
         a_colors = _palette_rgba(after)
+        after_grid = core.composite_grid(after)
         diff_px: list[tuple[int, int, int]] = []
         for y0 in range(h):
             for x0 in range(w):
                 cell_id = y0 * w + x0 + 1
-                idx = after['grid'][y0][x0]
+                idx = after_grid[y0][x0]
                 if cell_id in changed_set:
                     diff_px.append((235, 58, 92))
                 elif idx == 0:
@@ -473,9 +481,23 @@ def render_board_image(
 
     card_inner = 224
     card_w = card_inner + 32
-    card_h = card_inner + 110
     pad = 18
     header_h = 46
+    swatch_top_rel = 40 + card_inner + 8
+    statuses = [core.canvas_status(doc) for _, doc in canvases]
+    swatch_layouts: list[tuple[list[str], int, int, int]] = []
+    max_rows = 0
+    for st in statuses:
+        used_hex = [entry['v'] for entry in st['palette'] if entry['i'] > 0 and entry['count'] > 0]
+        if used_hex:
+            sw_w = max(3, min(12, 180 // len(used_hex)))
+            per_row = max(1, 180 // sw_w)
+            rows = (len(used_hex) + per_row - 1) // per_row
+        else:
+            sw_w, per_row, rows = 4, 1, 0
+        swatch_layouts.append((used_hex, sw_w, per_row, rows))
+        max_rows = max(max_rows, rows)
+    card_h = max(card_inner + 110, swatch_top_rel + max_rows * 13 + 44)
 
     total_cards = len(canvases) + (1 if ref_image_path else 0)
     total_w = total_cards * card_w + (total_cards + 1) * pad
@@ -509,7 +531,8 @@ def render_board_image(
         x += card_w + pad
 
     mode = 'clean' if background else 'checker'
-    for idx, (label, doc) in enumerate(canvases, 1):
+    for pos, (label, doc) in enumerate(canvases):
+        idx = pos + 1
         is_rec = recommend_index == idx
         border = (196, 82, 46) if is_rec else (214, 205, 190)
         draw.rounded_rectangle(
@@ -544,15 +567,16 @@ def render_board_image(
                            outline=(180, 180, 180), fill=(255, 255, 255))
             sheet.paste(native, (nx, ny))
 
-        st = core.canvas_status(doc)
-        used_hex = [entry['v'] for entry in st['palette'] if entry['i'] > 0 and entry['count'] > 0]
+        st = statuses[pos]
+        used_hex, sw_w, per_row, _ = swatch_layouts[pos]
         sw_x = x + 14
-        sw_y = y_top + card_h - 54
-        if used_hex:
-            sw_w = max(4, min(14, 150 // len(used_hex)))
-            for hex_c in used_hex[:18]:
-                draw.rectangle((sw_x, sw_y, sw_x + sw_w - 1, sw_y + 12), fill=core.parse_rgb(hex_c))
-                sw_x += sw_w
+        sw_y = y_top + swatch_top_rel
+        for sw_i, hex_c in enumerate(used_hex):
+            col = sw_i % per_row
+            row = sw_i // per_row
+            sx0 = sw_x + col * sw_w
+            sy0 = sw_y + row * 13
+            draw.rectangle((sx0, sy0, sx0 + sw_w - 1, sy0 + 12), fill=core.parse_rgb(hex_c))
         obj_part = f" | {len(doc['objects'])} obj" if doc['objects'] else ''
         meta = f"{st['width']}x{st['height']} | {st['used_colors']}c | {st['opaque_cells']}px{obj_part}"
         draw.text((x + 14, y_top + card_h - 28), meta, fill=(100, 95, 88), font=meta_font)
@@ -635,7 +659,7 @@ def compute_focus_region(
     return (left, top, rw, rh)
 
 
-def refresh_work_previews(
+def _refresh_work_previews_impl(
     canvas_path: Path | str,
     doc: dict[str, Any],
     *,
@@ -716,4 +740,30 @@ def refresh_work_previews(
             'error': str(error),
             'files': {},
         })
+        return {'files': {}, 'error': str(error)}
+
+
+def refresh_work_previews(
+    canvas_path: Path | str,
+    doc: dict[str, Any],
+    *,
+    previous_doc: dict[str, Any] | None = None,
+    diff: dict[str, Any] | None = None,
+    enabled: bool = True,
+) -> dict[str, Any]:
+    """Refresh previews under the canvas write lock; never overwrite a newer revision."""
+    path = Path(canvas_path)
+    try:
+        with core.canvas_write_lock(path):
+            if path.is_file():
+                try:
+                    disk = core.load_canvas(path)
+                except Exception:
+                    disk = None
+                if disk is not None and disk['state']['rev'] != doc['state']['rev']:
+                    return {'files': {}, 'error': None, 'stale': True}
+            return _refresh_work_previews_impl(
+                path, doc, previous_doc=previous_doc, diff=diff, enabled=enabled
+            )
+    except (OSError, ValueError) as error:
         return {'files': {}, 'error': str(error)}
