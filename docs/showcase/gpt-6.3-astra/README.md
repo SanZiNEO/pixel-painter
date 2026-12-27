@@ -1,6 +1,6 @@
 # GPT-6.3 Astra
 
-[返回作品展示](../README.md) · [猫咪对照](#cat-16) · [水果自由创作](#fruits-16) · [精灵弓箭手](#archer-48)
+[返回作品展示](../README.md) · [猫咪对照](#cat-16) · [水果自由创作](#fruits-16) · [精灵弓箭手](#archer-48) · [跨题材对照](cross-subject/README.md)
 
 <a id="cat-16"></a>
 

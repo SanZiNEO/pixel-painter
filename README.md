@@ -24,6 +24,8 @@ Pixel Painter 让能看图、能运行本地命令的 AI 代理逐格画像素�
 
 [全部作品与原尺寸 PNG](docs/showcase/README.md) · [DeepSeek V4.1 Flash 1214](docs/showcase/deepseek-v4.1-flash-1214/README.md) · [GPT-6.3 Astra](docs/showcase/gpt-6.3-astra/README.md) · [GPT-6.2 Sol](docs/showcase/gpt-6.2-sol/README.md)
 
+[跨题材对照：从 16×16 图标到 96×96 场景](docs/showcase/gpt-6.3-astra/cross-subject/README.md) · 每题并排查看参考图、加载与未加载 Skill 的作品和绘制过程。
+
 [精灵弓箭手 · 48×48](docs/showcase/gpt-6.3-astra/README.md#archer-48)：同一张三视图，比较只用填色工具、加载 Skill 自由取景和明确要求胸像裁切的三种画法。
 
 ## 快速开始
