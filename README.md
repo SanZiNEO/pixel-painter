@@ -26,6 +26,8 @@ Pixel Painter 让能看图、能运行本地命令的 AI 代理逐格画像素�
 
 [跨题材对照：从 16×16 图标到 96×96 场景](docs/showcase/gpt-6.3-astra/cross-subject/README.md) · 每题并排查看参考图、加载与未加载 Skill 的作品和绘制过程。
 
+[精灵弓箭手 · 64×64](docs/showcase/gpt-6.3-astra/README.md#archer-64)：两次独立绘制使用同一张单视角参考图和同一套 PixelPad MCP 工具，只有一位加载了绘画 Skill。可对照成品、提示词和完整绘制过程。
+
 [精灵弓箭手 · 48×48](docs/showcase/gpt-6.3-astra/README.md#archer-48)：同一张三视图，比较只用填色工具、加载 Skill 自由取景和明确要求胸像裁切的三种画法。
 
 ## 快速开始

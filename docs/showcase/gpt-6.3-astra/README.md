@@ -1,6 +1,6 @@
 # GPT-6.3 Astra
 
-[返回作品展示](../README.md) · [猫咪对照](#cat-16) · [水果自由创作](#fruits-16) · [精灵弓箭手](#archer-48) · [跨题材对照](cross-subject/README.md)
+[返回作品展示](../README.md) · [猫咪对照](#cat-16) · [水果自由创作](#fruits-16) · [精灵弓箭手 64×64](#archer-64) · [精灵弓箭手 48×48](#archer-48) · [跨题材对照](cross-subject/README.md)
 
 <a id="cat-16"></a>
 
@@ -64,6 +64,45 @@
 | 基础稿 | 上色 | 精修定稿 |
 | :---: | :---: | :---: |
 | ![香蕉基础稿](fruits-16/stages/banana/01.png) | ![香蕉上色](fruits-16/stages/banana/02.png) | ![香蕉精修定稿](fruits-16/stages/banana/03.png) |
+
+<a id="archer-64"></a>
+
+## 精灵弓箭手：使用同一套工具，加载 Skill 有什么不同？
+
+两次独立绘制都使用 GPT-6.3 Astra、同一张 64×64 单视角参考图、相同的 `xhigh` 推理强度和 PixelPad MCP。一边加载 `draw-pixel-art`，另一边不加载绘画 Skill；除这一点和保存路径外，两次绘画要求相同。每种条件只画了一次，作品按交稿时的状态展示，不作排名。
+
+![精灵弓箭手单视角参考图、无 Skill 与有 Skill 两幅 64×64 半身像，同倍率展示](archer-64/compare.png)
+
+[单视角参考图](archer-64/reference.png) · 原尺寸：[无 Skill](archer-64/b.png) / [有 Skill](archer-64/a.png)
+
+<details>
+<summary>绘制过程与提示词</summary>
+
+**无 Skill**
+
+> 不加载绘画 Skill，用 PixelPad MCP 参考 work/reference.png，自由发挥画一张 64×64 透明底的精灵弓箭手角色卡半身像素像，在 p1/ 保存可编辑分层画布并导出原尺寸和放大预览。
+
+**有 Skill**
+
+> 加载 draw-pixel-art，用 PixelPad MCP 参考 work/reference.png，自由发挥画一张 64×64 透明底的精灵弓箭手角色卡半身像素像，在 p2/ 保存可编辑分层画布并导出原尺寸和放大预览。
+
+`p1/` 和 `p2/` 是两次绘制各自的保存目录。上方并排图从左到右依次是参考图、无 Skill、有 Skill；原尺寸链接与两套过程图也先列无 Skill，再列有 Skill。下方过程图按保存顺序逐帧展示全部真实画布修订，画面相同的修订也保留。
+
+<details>
+<summary>无 Skill · 完整过程（19 次修订）</summary>
+
+![精灵弓箭手 无 Skill 完整过程：修订 1 至 19](archer-64/stages-b.png)
+
+</details>
+
+<details>
+<summary>有 Skill · 完整过程（15 次修订）</summary>
+
+![精灵弓箭手 有 Skill 完整过程：修订 1 至 15](archer-64/stages-a.png)
+
+</details>
+
+</details>
 
 <a id="archer-48"></a>
 

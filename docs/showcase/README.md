@@ -25,6 +25,12 @@ DeepSeek 猫咪的三次自由创作共用同一张参考图和前两份对照�
 
 [按题材查看参考图、两版原尺寸作品和画布修订](gpt-6.3-astra/cross-subject/README.md)。从人物、动物到完整场景，每一组都使用同一张参考图和 PixelPad MCP。
 
+### 精灵弓箭手 · 64×64
+
+![单视角精灵弓箭手参考图与两幅 64×64 半身像：参考图、无 Skill、有 Skill](gpt-6.3-astra/archer-64/compare.png)
+
+[对照两张透明原图、真实提示词与完整绘制过程](gpt-6.3-astra/README.md#archer-64)
+
 ### 精灵弓箭手 · 48×48
 
 ![同一张 AI 三视图下的三版精灵弓箭手：仅填色工具、加载 Skill 自由取景、加载 Skill 明确取景](gpt-6.3-astra/archer-48/compare-cab.png)
