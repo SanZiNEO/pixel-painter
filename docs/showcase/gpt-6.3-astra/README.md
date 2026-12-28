@@ -1,6 +1,6 @@
 # GPT-6.3 Astra
 
-[返回作品展示](../README.md) · [猫咪对照](#cat-16) · [水果自由创作](#fruits-16) · [精灵弓箭手 64×64](#archer-64) · [精灵弓箭手 48×48](#archer-48) · [跨题材对照](cross-subject/README.md)
+[返回作品展示](../README.md) · [猫咪对照](#cat-16) · [水果自由创作](#fruits-16) · [扳手与电炉 16×16](#wrench-furnace-16) · [精灵弓箭手 64×64](#archer-64) · [精灵弓箭手 48×48](#archer-48) · [跨题材对照](cross-subject/README.md)
 
 <a id="cat-16"></a>
 
@@ -64,6 +64,16 @@
 | 基础稿 | 上色 | 精修定稿 |
 | :---: | :---: | :---: |
 | ![香蕉基础稿](fruits-16/stages/banana/01.png) | ![香蕉上色](fruits-16/stages/banana/02.png) | ![香蕉精修定稿](fruits-16/stages/banana/03.png) |
+
+<a id="wrench-furnace-16"></a>
+
+## 扳手与电炉：从图标到方块
+
+左：无 Skill，右：有 Skill（按任务要求分组）。两题都是独立会话，使用 GPT-6.3 Astra（推理强度 `high`）和 PixelPad MCP，没有提供参考图。每题只给了一次初始提示，没有追加人工修改意见；电炉有 Skill 组没有独立确认加载记录。
+
+<a href="wrench-furnace-16/README.md"><img src="wrench-furnace-16/overview.png" width="460" alt="扳手与电炉总览：左列为无 Skill，右列为有 Skill"></a>
+
+[查看原尺寸贴图、电炉四向图、两套电炉六面原图和完整绘制过程](wrench-furnace-16/README.md)。这两题独立展示，不计入 16 组跨题材对照。
 
 <a id="archer-64"></a>
 

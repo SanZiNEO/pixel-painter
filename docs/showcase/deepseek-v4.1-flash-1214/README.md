@@ -2,9 +2,9 @@
 
 [← 返回作品展示总览](../README.md)
 
-本页 16×16 四列对照：从左到右为「参考原图」「无 Skill」「有 Skill（带约束）」「有 Skill（自由发挥）」。两个有 Skill 版本均使用最新 `draw-pixel-art`，区别仅在提示词：带约束使用较长指令，并附环境、工具、输出与校验要求；自由发挥只指定加载 Skill、参考图、题材和尺寸。
+本页顶部的 16×16 四列对照：从左到右为「参考原图」「无 Skill」「有 Skill（带约束）」「有 Skill（自由发挥）」。两个有 Skill 版本均使用最新 `draw-pixel-art`，区别仅在提示词：带约束使用较长指令，并附环境、工具、输出与校验要求；自由发挥只指定加载 Skill、参考图、题材和尺寸。
 
-**目录**：[猫 16×16（复测）](#cat-16-retest) · [苹果 16×16](#apple-16) · [菠萝 16×16](#pineapple-16) · [香蕉 16×16](#banana-16) · [补充资料](#supplement)
+**目录**：[猫 16×16（复测）](#cat-16-retest) · [苹果 16×16](#apple-16) · [菠萝 16×16](#pineapple-16) · [香蕉 16×16](#banana-16) · [32×32](#size-32x32) · [补充资料](#supplement)
 
 ## 四列对照
 
@@ -121,6 +121,7 @@
 | --- | --- | --- | --- | --- |
 | <img src="grape-16/stages/01.png" width="128" height="128" alt="基础 1"> | <img src="grape-16/stages/02.png" width="128" height="128" alt="基础 2"> | <img src="grape-16/stages/03.png" width="128" height="128" alt="基础 3"> | <img src="grape-16/stages/04.png" width="128" height="128" alt="基础 4"> | <img src="grape-16/stages/05.png" width="128" height="128" alt="基础 5（最终）"> |
 
+<a id="size-32x32"></a>
 ### 32×32
 
 <a id="cat-32"></a>

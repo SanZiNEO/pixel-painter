@@ -1,34 +1,18 @@
 # Pixel Painter
 
-Pixel Painter 让能看图、能运行本地命令的 AI 代理逐格画像素画。你可以给它一张参考图，让它重新设计轮廓、颜色和光影，再对着预览一起改。模型用 `draw-pixel-art` 学习画法，在 PixelPad 上落笔；画板不会自动缩小或量化参考图。
+**让大语言模型直接绘制 16×16 和 32×32 像素画。**
 
-**试画一张**：在仓库根目录打开代理，按[快速开始](#快速开始)准备好环境，然后发这句话：
+Pixel Painter 主要面向游戏物品、方块纹理和图标。给出一句描述或一张参考图，模型就能借助 `draw-pixel-art` 在 PixelPad 上逐格绘制。画完可以导出 PNG，也可以保留画布，继续修改局部。
 
-> 加载 `skills/draw-pixel-art/SKILL.md`，参考 `docs/assets/references/apple.jpg` 画一个 16×16 的苹果，自由发挥。
+物品栏里只显示 16×16 的图标，就按 16×16 画。需要给材质和装饰多留一些空间，可以从 32×32 开始。
 
-[作品展示](#作品展示) · [快速开始](#快速开始) · [如何给模型反馈](#如何给模型反馈) · [继续编辑](#继续编辑) · [画板命令](#画板命令) · [绘画指南](#绘画指南) · [常见问题](#常见问题) · [参与项目](#参与项目) · [许可与图片来源](#许可与图片来源)
+![GPT-6.3 Astra 参考照片绘制的三张 16×16 像素画放大图：苹果、菠萝和香蕉](docs/showcase/gpt-6.3-astra/fruits-16/free-fruits-strip.png)
 
-## 作品展示
+**16×16 原尺寸**　![苹果](docs/showcase/gpt-6.3-astra/fruits-16/free-apple.png)　![菠萝](docs/showcase/gpt-6.3-astra/fruits-16/free-pineapple.png)　![香蕉](docs/showcase/gpt-6.3-astra/fruits-16/free-banana.png)　[查看 GPT-6.3 Astra 的绘制过程](docs/showcase/gpt-6.3-astra/README.md#fruits-16)
 
-同一张照片放进 16×16 的格子里，哪些特征值得保留？看下面两排猫：有的画到了前爪，有的把位置留给了整张脸。
+**为什么用语言模型画？** 16×16 的画布只有 256 格。拿上面的苹果来说，果柄要占几格？顶部要留多深的凹口，才能让人一眼看出果柄长在哪里？PixelPad 不会自动缩小参考图。模型要在有限的格子里决定哪些特征值得突出，哪些细节可以省去。
 
-![五组 16×16 像素画横向对照，依次为参考原图、无 Skill、有 Skill 带约束和有 Skill 自由发挥](docs/showcase/overview-4col.png)
-
-后两列用的是同一套 `draw-pixel-art`。**带约束**的提示词还指定了工具、输出和检查方式；**自由发挥**只给出 Skill、参考图、题材和尺寸。每张图都是一次独立创作，适合比较画法，不代表模型的平均水平。
-
-### GPT-6.3 Astra 自由发挥
-
-![GPT-6.3 Astra 参考照片绘制的三张 16×16 像素画：苹果、菠萝和香蕉](docs/showcase/gpt-6.3-astra/fruits-16/free-fruits-strip.png)
-
-这三张只有自由发挥稿。你可以打开[水果绘制过程](docs/showcase/gpt-6.3-astra/README.md#fruits-16)，看苹果怎样从一块红色剪影变成有凹陷、亮面和厚度的果实。
-
-[全部作品与原尺寸 PNG](docs/showcase/README.md) · [DeepSeek V4.1 Flash 1214](docs/showcase/deepseek-v4.1-flash-1214/README.md) · [GPT-6.3 Astra](docs/showcase/gpt-6.3-astra/README.md) · [GPT-6.2 Sol](docs/showcase/gpt-6.2-sol/README.md)
-
-[跨题材对照：从 16×16 图标到 96×96 场景](docs/showcase/gpt-6.3-astra/cross-subject/README.md) · 每题并排查看参考图、加载与未加载 Skill 的作品和绘制过程。
-
-[精灵弓箭手 · 64×64](docs/showcase/gpt-6.3-astra/README.md#archer-64)：两次独立绘制使用同一张单视角参考图和同一套 PixelPad MCP 工具，只有一位加载了绘画 Skill。可对照成品、提示词和完整绘制过程。
-
-[精灵弓箭手 · 48×48](docs/showcase/gpt-6.3-astra/README.md#archer-48)：同一张三视图，比较只用填色工具、加载 Skill 自由取景和明确要求胸像裁切的三种画法。
+[快速开始](#快速开始) · [作品展示](#作品展示) · [如何给模型反馈](#如何给模型反馈) · [继续编辑](#继续编辑) · [画板命令](#画板命令) · [绘画指南](#绘画指南) · [常见问题](#常见问题) · [参与项目](#参与项目) · [许可与图片来源](#许可与图片来源)
 
 ## 快速开始
 
@@ -41,16 +25,54 @@ Pixel Painter 让能看图、能运行本地命令的 AI 代理逐格画像素�
    python -m pip install "Pillow>=10.1"
    ```
 
-3. 发送页面开头的苹果示例。换图时，把路径改为你的图片路径，再指定题材和尺寸。
+3. 试画一个苹果。把下面这句话发给代理：
+
+   > 加载 `skills/draw-pixel-art/SKILL.md`，参考 `docs/assets/references/apple.jpg` 画一个 16×16 的苹果，自由发挥。
+
+   换图时，把路径改为你的图片路径，再指定题材和尺寸。没有参考图也可以直接描述想画的东西。
+
 4. 打开代理返回的 PNG，先按实际尺寸看一遍。想继续改时，保留同名的 JSON 画布。
 
 要在其他项目使用，把整个 [`skills/draw-pixel-art/`](skills/draw-pixel-art/) 目录复制过去，保留 `SKILL.md`、`references/` 和 `scripts/` 的相对位置。它遵循 [Agent Skills 规范](https://agentskills.io/specification)。不支持自动发现 Skill 的客户端也可以直接读取 `SKILL.md`。
 
 Gemini CLI、Claude Code、Codex 和 VS Code 的安装位置，以及可选的本地 MCP 配置，见[客户端接入指南](docs/integrations.md)。
 
+## 作品展示
+
+### 扳手与电炉：从图标到方块
+
+扳手只用一张 16×16 的透明贴图。电炉的六个面各用一张 16×16 贴图，再用 Blockforge 拼成方块。两题都只给了一次初始提示，没有追加人工修改意见。
+
+<a href="docs/showcase/gpt-6.3-astra/wrench-furnace-16/README.md"><img src="docs/showcase/gpt-6.3-astra/wrench-furnace-16/overview.png" width="520" alt="扳手与电炉总览：左列为无 Skill，右列为有 Skill"></a>
+
+左：无 Skill，右：有 Skill（按任务要求分组）
+
+[查看原尺寸贴图、电炉四向图和绘制过程](docs/showcase/gpt-6.3-astra/wrench-furnace-16/README.md)
+
+### 16×16 画法对照
+
+开头的三张水果图是 GPT-6.3 Astra 的自由发挥稿。下面是另外五组对照。留意两排猫：面对同一张参考图，有的画法保留了前爪，有的把空间留给了整张脸。
+
+![五组 16×16 像素画横向对照，依次为参考原图、无 Skill、有 Skill 带约束和有 Skill 自由发挥](docs/showcase/overview-4col.png)
+
+后两列用的是同一套 `draw-pixel-art`。**带约束**的提示词还指定了工具、输出和检查方式；**自由发挥**只给出 Skill、参考图、题材和尺寸。每张图都是一次独立创作，适合比较画法，不代表模型的平均水平。
+
+[全部作品与原尺寸 PNG](docs/showcase/README.md) · [DeepSeek V4.1 Flash 1214](docs/showcase/deepseek-v4.1-flash-1214/README.md) · [GPT-6.3 Astra](docs/showcase/gpt-6.3-astra/README.md) · [GPT-6.2 Sol](docs/showcase/gpt-6.2-sol/README.md)
+
+### 跨题材对照
+
+[16 组跨题材对照](docs/showcase/gpt-6.3-astra/cross-subject/README.md)涵盖从 16×16 图标到 96×96 场景的不同尺寸。每题都可以对照参考图、无 Skill 和有 Skill 的成品，以及两版的完整绘制过程。想先看 32×32 的例子，可以从 [09 玻璃药水瓶](docs/showcase/gpt-6.3-astra/cross-subject/README.md#topic-09) 和 [10 宝石短剑](docs/showcase/gpt-6.3-astra/cross-subject/README.md#topic-10) 开始。
+
+### 人物与场景
+
+更大的画布也能用来画人物和场景。细节越多，效果越依赖模型的构图和空间判断，绘制时也可能消耗更多 Token。下面两组用同一个角色，展示 48×48 和 64×64 下的取景与细节处理。
+
+- [精灵弓箭手 · 48×48](docs/showcase/gpt-6.3-astra/README.md#archer-48)：同一张三视图，比较只用填色工具、加载 Skill 自由取景和明确要求胸像裁切的三种画法。
+- [精灵弓箭手 · 64×64](docs/showcase/gpt-6.3-astra/README.md#archer-64)：同一张单视角参考图、同一套 PixelPad MCP 工具，分别在不加载和加载 Skill 的情况下绘制。可对照成品、提示词和完整绘制过程。
+
 ## 如何给模型反馈
 
-**先让模型画一版，再决定要不要多说。** 在这批试画里，擅长观察和造型的模型，无论自由发挥还是按详细要求绘制，都能画出令人满意的作品。如果你有明确用途，就说清哪些条件不能变，比如“放在深色物品栏里，缩到 16×16 时也要看得出果柄”。
+**先让模型画一版，再决定要不要多说。** 如果你有明确用途，就说清哪些条件不能变，比如“放在深色物品栏里，按 16×16 原尺寸看也要认得出果柄”。
 
 如果模型容易被长指令分散注意力，先让它自由发挥。需要引导时，可以从下面两种做法里选一种。
 

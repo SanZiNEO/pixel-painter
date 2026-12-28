@@ -15,6 +15,12 @@
 
 DeepSeek 猫咪的三次自由创作共用同一张参考图和前两份对照稿。它们展示的是同一条提示词下的不同结果，不是三轮修改。
 
+### 扳手与电炉 · 16×16
+
+左：无 Skill，右：有 Skill（按任务要求分组）。两题各只给一次初始提示，没有追加人工修改意见；作为独立的两题展示，不计入 16 组跨题材对照。
+
+[查看总图、原尺寸贴图、电炉四向图和绘制过程](gpt-6.3-astra/wrench-furnace-16/README.md)
+
 ## GPT-6.3 Astra 的水果自由创作
 
 ![GPT-6.3 Astra 的 16×16 苹果、菠萝和香蕉](gpt-6.3-astra/fruits-16/free-fruits-strip.png)
@@ -39,7 +45,7 @@ DeepSeek 猫咪的三次自由创作共用同一张参考图和前两份对照�
 
 ## 更多作品
 
-- [DeepSeek V4.1 Flash 1214](deepseek-v4.1-flash-1214/README.md#supplement)：16×16 的首轮猫咪与葡萄，以及 32×32 的猫咪、菠萝、香蕉和葡萄。
+- [DeepSeek V4.1 Flash 1214](deepseek-v4.1-flash-1214/README.md#supplement)：16×16 的首轮猫咪与葡萄，以及 [32×32 的猫咪、菠萝、香蕉和葡萄](deepseek-v4.1-flash-1214/README.md#size-32x32)。
 - [GPT-6.2 Sol](gpt-6.2-sol/README.md#cat-16)：16×16 猫咪，比较无 Skill 和带约束的两幅作品。
 
 ## 参考图来源
